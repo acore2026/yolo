@@ -18,11 +18,12 @@ from core.logging.tracing import bind_logger
 from core.runtime.runner import LatestFrameRunner, FramePacket, InferOutput, now_ms  # NEW
 
 class PeerB:
-    def __init__(self, *, session_id: str, logger: logging.Logger, lifecycle: Lifecycle, max_infer_fps: float = 10.0):
+    def __init__(self, *, session_id: str, logger: logging.Logger, lifecycle: Lifecycle, max_infer_fps: float = 10.0, burst: float = 1.0):
         self.session_id = session_id
         self.logger = logger
         self.lc = lifecycle
         self.max_infer_fps = max_infer_fps
+        self.burst = burst
 
         self.pc = RTCPeerConnection()
         self._dc = None
@@ -82,6 +83,7 @@ class PeerB:
                         logger=self.logger,
                         max_infer_fps=self.max_infer_fps,
                         infer_fn=self._infer_and_send,   # infer_fn 内部直接发送
+                        burst=2,
                     )
                     self.lc.create_task(self._runner.loop(report_every_s=2.0), name="b.runner.loop")
                     with bind_logger(self.logger, session_id=self.session_id, task="runner"):

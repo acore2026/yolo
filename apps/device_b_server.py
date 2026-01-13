@@ -19,6 +19,7 @@ STATE = {
     "lc": None,        # type: ignore
     "logger": None,    # type: ignore
     "max_infer_fps": 10.0,   # NEW
+    "burst": 1.0
 }
 
 class OfferReq(BaseModel):
@@ -53,6 +54,7 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--max_infer_fps", type=int, default=10)
+    parser.add_argument("--burst", type=int, default=10)
     parser.add_argument("--log_level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     args = parser.parse_args()
 
@@ -62,6 +64,7 @@ def main():
     STATE["logger"] = logger
     STATE["lc"] = lc
     STATE["max_infer_fps"] = args.max_infer_fps
+    STATE["burst"] = args.burst
 
     with bind_logger(logger, session_id="-", task="bootstrap"):
         logger.info(f"device_b signaling server starting at http://{args.host}:{args.port}/offer")

@@ -16,6 +16,7 @@ from core.proto.messages import DetResult, FrameMeta
 from core.runtime.lifecycle import Lifecycle
 from core.webrtc.tracks import MetaVideoTrack
 from core.metrics.e2e import E2ELatencyStats
+from core.visualization.render import DetCache, DelayRenderer
 
 def now_ms() -> int:
     return int(time.time() * 1000)

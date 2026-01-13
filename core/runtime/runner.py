@@ -4,7 +4,7 @@ import asyncio
 import time
 import logging
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Optional, Tuple
+from typing import Any, Awaitable, Callable, Optional
 
 def now_ms() -> int:
     return int(time.time() * 1000)
@@ -14,7 +14,7 @@ class FramePacket:
     pts: int
     ts_sender_ms: int
     frame: Any              # av.VideoFrame or numpy or whatever
-    ts_recv_ms: int         # B 接收到帧的时间（近似）
+    ts_recv_ms: int         # B-side receive timestamp (approx)
 
 @dataclass
 class InferOutput:
@@ -24,12 +24,59 @@ class InferOutput:
     infer_ms: int
     dets: list
 
+class TokenBucket:
+    """
+    Token bucket rate limiter.
+
+    - rate: tokens per second (max_infer_fps)
+    - capacity: max tokens to accumulate (burst control). Default 1.0 means no burst.
+    """
+    def __init__(self, *, rate: float, capacity: float = 1.0):
+        self.rate = max(0.0, float(rate))
+        self.capacity = max(0.0, float(capacity))
+        self.tokens = self.capacity
+        self.last_t = time.monotonic()
+
+    def _refill(self) -> None:
+        now = time.monotonic()
+        dt = now - self.last_t
+        self.last_t = now
+        if self.rate <= 0.0 or self.capacity <= 0.0:
+            self.tokens = self.capacity
+            return
+        self.tokens = min(self.capacity, self.tokens + dt * self.rate)
+
+    def can_take(self, n: float = 1.0) -> bool:
+        self._refill()
+        return self.tokens >= n
+
+    def take(self, n: float = 1.0) -> bool:
+        self._refill()
+        if self.tokens >= n:
+            self.tokens -= n
+            return True
+        return False
+
+    def time_to_next(self, n: float = 1.0) -> float:
+        """
+        Seconds until at least n tokens are available.
+        """
+        self._refill()
+        if self.tokens >= n:
+            return 0.0
+        if self.rate <= 0.0:
+            return 0.0
+        return (n - self.tokens) / self.rate
+
+
 class LatestFrameRunner:
     """
-    Real-time runner with latest-frame-wins + infer_fps throttle.
+    Real-time runner with latest-frame-wins + token-bucket infer_fps throttle.
 
-    - push() overwrites the latest slot, never unbounded queue.
-    - loop() pulls latest at most max_infer_fps and calls infer_fn.
+    Properties:
+    - push() overwrites latest slot, never unbounded queue.
+    - loop() only processes when rate limiter allows (token available).
+    - if new frames arrive while throttled, they keep overwriting latest (drop old).
     """
     def __init__(
         self,
@@ -37,6 +84,7 @@ class LatestFrameRunner:
         logger: logging.Logger,
         max_infer_fps: float = 10.0,
         infer_fn: Callable[[FramePacket], Awaitable[InferOutput]],
+        burst: float = 1.0,  # <=1 means essentially no burst; set >1 to allow short bursts
     ):
         self.logger = logger
         self.max_infer_fps = float(max_infer_fps)
@@ -53,9 +101,9 @@ class LatestFrameRunner:
         self.last_infer_ms = 0
         self.last_pts: Optional[int] = None
 
-        # throttle
-        self._min_interval = 0.0 if self.max_infer_fps <= 0 else (1.0 / self.max_infer_fps)
-        self._last_run_t = 0.0
+        # token bucket
+        # capacity=burst tokens; typical: 1.0 for strict rate, 2-3 for small burst tolerance
+        self._tb = TokenBucket(rate=self.max_infer_fps, capacity=float(burst))
 
         self._stop = False
 
@@ -66,7 +114,6 @@ class LatestFrameRunner:
         async with self._lock:
             self.pushed += 1
             if self._latest is not None:
-                # old latest is being replaced before processing
                 self.dropped += 1
             self._latest = pkt
             self.last_pts = pkt.pts
@@ -76,6 +123,8 @@ class LatestFrameRunner:
         async with self._lock:
             pkt = self._latest
             self._latest = None
+            # Note: we clear event here, but if a new push happens after pop,
+            # push() will set it again.
             self._new_event.clear()
             return pkt
 
@@ -85,45 +134,47 @@ class LatestFrameRunner:
 
     async def loop(self, *, report_every_s: float = 2.0) -> None:
         """
-        Main loop: wait for new frames, throttle, infer, output via callback (handled outside).
+        Main loop:
+        - Wait for frames
+        - Wait for token availability (precise)
+        - Process latest frame
         """
         next_report = time.time() + report_every_s
 
         while not self._stop:
-            # wait for at least one frame
+            # Wait until at least one frame is available
             await self._new_event.wait()
             if self._stop:
                 break
 
-            # throttle by max_infer_fps
-            if self._min_interval > 0:
-                now = time.time()
-                dt = now - self._last_run_t
-                if dt < self._min_interval:
-                    await asyncio.sleep(self._min_interval - dt)
+            # Throttle: wait until a token is available
+            if self.max_infer_fps > 0:
+                # Busy-wait is avoided: compute exact sleep until next token
+                while not self._tb.take(1.0):
+                    if self._stop:
+                        break
+                    wait_s = self._tb.time_to_next(1.0)
+                    # Defensive clamp: never sleep negative / too tiny loops
+                    await asyncio.sleep(max(0.001, wait_s))
+                if self._stop:
+                    break
 
             pkt = await self.pop_latest()
             if pkt is None:
                 continue
 
             t0 = now_ms()
-            out = await self.infer_fn(pkt)
+            _ = await self.infer_fn(pkt)
             t1 = now_ms()
 
             self.processed += 1
             self.last_infer_ms = int(t1 - t0)
-            self._last_run_t = time.time()
 
-            # periodic report
             if time.time() >= next_report:
-                # inferred fps approx in this window is not tracked precisely; processed delta is enough for M1
                 self.logger.info(
                     f"runner metrics: pushed={self.pushed} processed={self.processed} "
                     f"dropped={self.dropped} drop_ratio={self.dropped/max(1,self.pushed):.3f} "
-                    f"last_pts={self.last_pts} last_infer_ms={self.last_infer_ms}"
+                    f"last_pts={self.last_pts} last_infer_ms={self.last_infer_ms} "
+                    f"max_infer_fps={self.max_infer_fps:.2f}"
                 )
                 next_report = time.time() + report_every_s
-
-            # yield result to caller via a hook by storing
-            # We return via a queue-free callback pattern: caller wraps infer_fn to send result.
-            # (out is already computed; caller can send it inside infer_fn or wrap loop)
