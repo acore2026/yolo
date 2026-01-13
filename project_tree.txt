@@ -1,0 +1,89 @@
+webrtc-realtime-infer/
+├── README.md
+├── requirements.txt
+├── .gitignore
+│
+├── configs/
+│   ├── a_sender_file.yaml
+│   ├── b_infer_cpu.yaml
+│   ├── b_infer_gpu.yaml
+│   ├── b_loopback.yaml
+│   └── schema.md
+│
+├── apps/
+│   ├── device_a_sender.py
+│   ├── device_b_server.py
+│   ├── device_b_loopback.py
+│   └── signaling_server.py
+│
+├── core/
+│   ├── __init__.py
+│   │
+│   ├── logging/
+│   │   ├── setup.py
+│   │   └── tracing.py              # session_id/trace_id 贯穿全链路
+│   │
+│   ├── proto/
+│   │   ├── __init__.py
+│   │   ├── messages.py             # FrameMeta/DetResult/Heartbeat + schema 校验
+│   │   └── codec.py                # versioned json + backward compatible
+│   │
+│   ├── webrtc/
+│   │   ├── __init__.py
+│   │   ├── peer_a.py
+│   │   ├── peer_b.py
+│   │   ├── tracks.py               # MetaVideoTrack/AnnotatedTrack
+│   │   └── signaling_http.py
+│   │
+│   ├── runtime/
+│   │   ├── __init__.py
+│   │   ├── runner.py               # latest-frame-wins + infer_fps throttle
+│   │   ├── lifecycle.py            # task 管控、异常外显、优雅退出
+│   │   └── clocks.py               # now_ms + 可选 offset 估计
+│   │
+│   └── metrics/
+│       ├── __init__.py
+│       ├── sliding_window.py
+│       └── reporters.py
+│
+├── inference/
+│   ├── __init__.py
+│   ├── common/
+│   │   ├── preprocess.py           # letterbox/normalize（与后端无关）
+│   │   ├── postprocess.py          # NMS/threshold（与后端无关）
+│   │   └── types.py                # Det, ModelIO, Shape 等公共类型
+│   │
+│   ├── trt/
+│   │   ├── engine.py               # TensorRT engine load + context
+│   │   ├── detector.py             # TRT 推理封装：infer() -> dets
+│   │   └── plugins.py              # 可选：YOLO decode plugin
+│   │
+│   ├── onnx/
+│   │   ├── detector.py
+│   │   └── providers.py
+│   │
+│   └── models/
+│       └── adapters.py             # yoloworld/yolov8/yolov11 等差异适配
+│
+├── assets/
+│   ├── videos/
+│   ├── models/
+│   └── samples/
+│
+├── docker/
+│   ├── cpu.Dockerfile
+│   ├── gpu.Dockerfile
+│   ├── compose.cpu.yaml
+│   └── compose.gpu.yaml
+│
+├── scripts/
+│   ├── run_a.sh
+│   ├── run_b_cpu.sh
+│   ├── run_b_gpu.sh
+│   └── env_check.sh
+│
+└── tests/
+    ├── test_proto.py
+    ├── test_runner.py
+    ├── test_detector_cpu_smoke.py
+    └── test_detector_trt_smoke.py
