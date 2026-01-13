@@ -1,71 +1,22 @@
 # apps/device_a_sender.py
+from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import time
 import uuid
-from collections import deque
+
 from core.logging.setup import setup_logger
-from core.logging.tracing import bind_logger, bind_session
+from core.logging.tracing import bind_session, bind_logger
 from core.runtime.lifecycle import Lifecycle
+from core.webrtc.peer_a import PeerA
 
-def now_ms() -> int:
-    return int(time.time() * 1000)
-
-class SlidingWindow:
-    def __init__(self, maxlen: int = 200):
-        self.buf = deque(maxlen=maxlen)
-
-    def add(self, v: float):
-        self.buf.append(float(v))
-
-    def p50(self) -> float:
-        return self._percentile(50)
-
-    def p95(self) -> float:
-        return self._percentile(95)
-
-    def _percentile(self, p: int) -> float:
-        if not self.buf:
-            return 0.0
-        arr = sorted(self.buf)
-        k = int((p / 100.0) * (len(arr) - 1))
-        return arr[k]
-
-async def meta_tx_loop(logger: logging.Logger, session_id: str, pts_rate_hz: float = 10.0):
-    pts = 0
-    period = 1.0 / max(1e-6, pts_rate_hz)
-    while True:
-        pts += 1
-        ts = now_ms()
-        # In real M0: send over DataChannel
-        logger.debug(f"meta_tx pts={pts} ts_sender_ms={ts}")
-        await asyncio.sleep(period)
-
-async def det_rx_loop(logger: logging.Logger, session_id: str, win: SlidingWindow):
-    """
-    Placeholder for receiving det payload.
-    Real M0: dc.on('message') receive DetResult and compute e2e_ms.
-    """
-    pts = 0
-    while True:
-        await asyncio.sleep(0.12)
-        pts += 1
-        # simulate loopback: sender ts is a bit earlier
-        ts_sender_ms = now_ms() - 80
-        e2e = now_ms() - ts_sender_ms
-        win.add(e2e)
-        logger.debug(f"det_rx pts={pts} ts_sender_ms={ts_sender_ms} e2e_ms={e2e}")
-
-async def reporter_loop(logger: logging.Logger, win: SlidingWindow):
-    while True:
-        await asyncio.sleep(2.0)
-        logger.info(f"e2e_ms_p50={win.p50():.1f} e2e_ms_p95={win.p95():.1f} samples={len(win.buf)}")
-
-async def main():
+async def main_async():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--log_level", default="DEBUG", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
-    parser.add_argument("--session_id", default="")
+    parser.add_argument("--signaling_url", required=True, help="e.g. http://<B_IP>:8000/offer")
+    parser.add_argument("--video", required=True, help="path to local video file")
+    parser.add_argument("--meta_every_n", type=int, default=1, help="send frame_meta every N frames")
+    parser.add_argument("--log_level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    parser.add_argument("--session_id", default="", help="optional fixed session id")
     args = parser.parse_args()
 
     session_id = args.session_id or uuid.uuid4().hex[:8]
@@ -73,14 +24,20 @@ async def main():
     bind_session(logger, session_id)
 
     lc = Lifecycle(logger=logger)
-    win = SlidingWindow(maxlen=300)
 
     with bind_logger(logger, session_id=session_id, task="bootstrap"):
-        logger.info("device_a sender boot")
+        logger.info(f"device_a starting session={session_id}")
 
-    lc.create_task(meta_tx_loop(logger, session_id, pts_rate_hz=10.0), name="a.meta_tx_loop")
-    lc.create_task(det_rx_loop(logger, session_id, win), name="a.det_rx_loop")
-    lc.create_task(reporter_loop(logger, win), name="a.reporter_loop")
+    peer = PeerA(
+        session_id=session_id,
+        logger=logger,
+        lifecycle=lc,
+        signaling_url=args.signaling_url,
+        video_path=args.video,
+        meta_every_n=args.meta_every_n,
+    )
+
+    await peer.connect()
 
     try:
         while True:
@@ -88,7 +45,11 @@ async def main():
     except KeyboardInterrupt:
         with bind_logger(logger, session_id=session_id, task="shutdown"):
             logger.info("keyboard interrupt, shutting down")
+        await peer.close()
         await lc.shutdown(timeout_s=3.0)
 
+def main():
+    asyncio.run(main_async())
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
