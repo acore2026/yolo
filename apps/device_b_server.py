@@ -18,6 +18,7 @@ STATE = {
     "peer": None,      # type: ignore
     "lc": None,        # type: ignore
     "logger": None,    # type: ignore
+    "max_infer_fps": 10.0,   # NEW
 }
 
 class OfferReq(BaseModel):
@@ -33,14 +34,15 @@ class AnswerResp(BaseModel):
 async def offer(req: OfferReq):
     logger = STATE["logger"]
     lc: Lifecycle = STATE["lc"]
+    max_infer_fps = STATE["max_infer_fps"]
 
     session_id = req.session_id or uuid.uuid4().hex[:8]
     bind_session(logger, session_id)
 
     with bind_logger(logger, session_id=session_id, task="http.offer"):
-        logger.info("offer received")
+        logger.info(f"offer received, max_infer_fps={max_infer_fps}")
 
-    peer = PeerB(session_id=session_id, logger=logger, lifecycle=lc)
+    peer = PeerB(session_id=session_id, logger=logger, lifecycle=lc, max_infer_fps=max_infer_fps)
     STATE["peer"] = peer
 
     ans = await peer.accept_offer(req.sdp, req.type)
@@ -50,6 +52,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--max_infer_fps", type=int, default=10)
     parser.add_argument("--log_level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     args = parser.parse_args()
 
@@ -58,6 +61,7 @@ def main():
 
     STATE["logger"] = logger
     STATE["lc"] = lc
+    STATE["max_infer_fps"] = args.max_infer_fps
 
     with bind_logger(logger, session_id="-", task="bootstrap"):
         logger.info(f"device_b signaling server starting at http://{args.host}:{args.port}/offer")
