@@ -15,6 +15,7 @@ from core.proto.codec import dumps, loads
 from core.proto.messages import DetResult, FrameMeta
 from core.runtime.lifecycle import Lifecycle
 from core.webrtc.tracks import MetaVideoTrack
+from core.metrics.e2e import E2ELatencyStats
 
 def now_ms() -> int:
     return int(time.time() * 1000)
@@ -41,8 +42,13 @@ class PeerA:
         self.dc = self.pc.createDataChannel("meta")
 
         # e2e stats on A
+        # NEW: unified stats for M3
+        self._stats = E2ELatencyStats(win_size=300, rate_window_s=5.0)
         self._e2e_win = SlidingWindow(maxlen=300)
         self._det_rx = 0
+
+        self._last_det_ts_s: float = time.time()   # 最近一次收到 det_result 的时间（秒）
+        self._no_det_timeout_s: float = 10.0       # 超时时间（可后续接入 config）
 
         # For meta send throttling
         self._meta_counter = 0
@@ -68,6 +74,9 @@ class PeerA:
         async def on_conn_state():
             with bind_logger(self.logger, session_id=self.session_id, task="pc.state"):
                 self.logger.info(f"pc connectionState={self.pc.connectionState}")
+            if self.pc.connectionState in ("failed", "closed", "disconnected"):
+                await self.close()
+                await self.lc.shutdown(timeout_s=3.0)
 
         @self.dc.on("open")
         def on_open():
@@ -83,14 +92,22 @@ class PeerA:
                 if d.get("type") != "det_result":
                     return
                 det = DetResult.from_dict(d)
-                self._det_rx += 1
-                e2e = now_ms() - det.ts_sender_ms
-                self._e2e_win.add(e2e)
 
-                # reduce log volume
-                if self._det_rx % 20 == 0:
+                # NEW: update watchdog timestamp (received det_result)
+                self._last_det_ts_s = time.time()
+
+                a_now = now_ms()
+                self._stats.on_det_result(
+                    pts=det.pts,
+                    ts_sender_ms=det.ts_sender_ms,
+                    ts_infer_ms=det.ts_infer_ms,
+                    a_now_ms=a_now,
+                )
+
+                # low-frequency debug for correlation
+                if self._stats.det_rx % 50 == 0:
                     with bind_logger(self.logger, session_id=self.session_id, task="det.rx"):
-                        self.logger.debug(f"det_rx={self._det_rx} last_e2e_ms={e2e}")
+                        self.logger.debug(f"det_result rx pts={det.pts} note={det.note} ts_infer_ms={det.ts_infer_ms}")
             except Exception as e:
                 with bind_logger(self.logger, session_id=self.session_id, task="dc.msg.err"):
                     self.logger.exception("dc message parse failed", exc_info=e)
@@ -144,9 +161,25 @@ class PeerA:
     async def _reporter_loop(self) -> None:
         while True:
             await asyncio.sleep(2.0)
+
+            # NEW: no-det watchdog
+            if time.time() - self._last_det_ts_s > self._no_det_timeout_s:
+                with bind_logger(self.logger, session_id=self.session_id, task="metrics"):
+                    self.logger.warning(f"no det_result for {self._no_det_timeout_s:.0f}s, auto shutdown")
+                await self.close()
+                # lifecycle on PeerA may be stored as self.lc or self.lifecycle
+                await self.lc.shutdown(timeout_s=3.0)
+                return
+
+            s = self._stats.snapshot()
             with bind_logger(self.logger, session_id=self.session_id, task="metrics"):
+                # e2e: strong-trust; split: approx
                 self.logger.info(
-                    f"det_rx={self._det_rx} e2e_ms_p50={self._e2e_win.p50():.1f} e2e_ms_p95={self._e2e_win.p95():.1f} samples={len(self._e2e_win)}"
+                    "m3 "
+                    f"det_rx={s.det_rx} det_rx_fps={s.det_rx_fps:.2f} "
+                    f"e2e_ms(p50/p95/p99)={s.e2e_p50:.1f}/{s.e2e_p95:.1f}/{s.e2e_p99:.1f} "
+                    f"up+infer_ms_p50~={s.up_infer_p50:.1f} down_ms_p50~={s.down_p50:.1f} "
+                    f"samples={s.samples} pts_last={s.pts_last} pts_gap_cnt={s.pts_gap_cnt}"
                 )
 
     async def close(self) -> None:

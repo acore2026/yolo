@@ -7,6 +7,7 @@ from typing import Dict, Optional, Tuple
 
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from aiortc.contrib.media import MediaBlackhole
+from aiortc.mediastreams import MediaStreamError
 
 from core.metrics.sliding_window import SlidingWindow
 from core.proto.codec import dumps, loads
@@ -138,43 +139,62 @@ class PeerB:
         # local pts for frames (decoupled from meta pts in M0; in M1 we bind to meta via ts_sender_ms lookup)
         local_pts = 0
 
-        while True:
-            frame = await track.recv()
-            local_pts += 1
+        try:
+            while True:
+                frame = await track.recv()
+                local_pts += 1
 
-            h = int(frame.height)
-            w = int(frame.width)
-            self._last_shape = (w, h)
+                h = int(frame.height)
+                w = int(frame.width)
+                self._last_shape = (w, h)
 
-            t = time.time()
-            if self._last_recv_t is not None:
-                dt = t - self._last_recv_t
-                if dt > 0:
-                    self._fps_win.add(1.0 / dt)
-            self._last_recv_t = t
+                t = time.time()
+                if self._last_recv_t is not None:
+                    dt = t - self._last_recv_t
+                    if dt > 0:
+                        self._fps_win.add(1.0 / dt)
+                self._last_recv_t = t
 
-            # IMPORTANT: choose pts for mapping.
-            # Here we prefer using local_pts and lookup ts_sender_ms by same pts if possible.
-            # In M0/M1 we assume A meta pts matches A track pts counter (MetaVideoTrack emits pts counter).
-            pts = local_pts
-            ts_sender_ms = self._meta_map.get(pts, 0)  # 0 means meta not arrived yet
+                # IMPORTANT: choose pts for mapping.
+                # Here we prefer using local_pts and lookup ts_sender_ms by same pts if possible.
+                # In M0/M1 we assume A meta pts matches A track pts counter (MetaVideoTrack emits pts counter).
+                pts = local_pts
+                ts_sender_ms = self._meta_map.get(pts, 0)  # 0 means meta not arrived yet
 
-            if self._runner is not None:
-                pkt = FramePacket(
-                    pts=pts,
-                    ts_sender_ms=ts_sender_ms,
-                    frame=frame,
-                    ts_recv_ms=now_ms(),
-                )
-                await self._runner.push(pkt)
-
-            # reduce log volume
-            if int(t) % 1 == 0:
-                with bind_logger(self.logger, session_id=self.session_id, task="recv_stats"):
-                    self.logger.debug(
-                        f"recv_fps~{self._fps_win.p50():.2f} last_shape={w}x{h} "
-                        f"meta_cache={len(self._meta_map)} runner_last_pts={getattr(self._runner,'last_pts',None)}"
+                if self._runner is not None:
+                    pkt = FramePacket(
+                        pts=pts,
+                        ts_sender_ms=ts_sender_ms,
+                        frame=frame,
+                        ts_recv_ms=now_ms(),
                     )
+                    await self._runner.push(pkt)
+
+                # reduce log volume
+                if int(t) % 1 == 0:
+                    with bind_logger(self.logger, session_id=self.session_id, task="recv_stats"):
+                        self.logger.debug(
+                            f"recv_fps~{self._fps_win.p50():.2f} last_shape={w}x{h} "
+                            f"meta_cache={len(self._meta_map)} runner_last_pts={getattr(self._runner,'last_pts',None)}"
+                        )
+        except MediaStreamError:
+            # Expected when sender stops / disconnects / end-of-stream
+            with bind_logger(self.logger, session_id=self.session_id, task="recv_loop"):
+                self.logger.info("video track ended (MediaStreamError), stopping consume loop")
+            # Optional: close peer to release resources
+            await self.close()
+
+        except asyncio.CancelledError:
+            with bind_logger(self.logger, session_id=self.session_id, task="recv_loop"):
+                self.logger.info("consume loop cancelled")
+            raise
+
+        except Exception as e:
+            with bind_logger(self.logger, session_id=self.session_id, task="recv_loop.err"):
+                self.logger.exception("consume loop unexpected error", exc_info=e)
+            # Optional: close on unexpected errors
+            await self.close()
+            raise
 
     async def accept_offer(self, offer_sdp: str, offer_type: str) -> RTCSessionDescription:
         offer = RTCSessionDescription(sdp=offer_sdp, type=offer_type)
