@@ -1,0 +1,25 @@
+# Device A (Sender) Configuration
+# 设备A发送端配置文件
+
+device:
+  type: "sender"
+  session_id: ""  # 如果为空，将自动生成
+  
+webrtc:
+  signaling_url: "http://localhost:8000/offer"  # B设备信令服务器地址
+  
+video:
+  input_path: "assets/videos/video.mp4"  # 视频文件路径
+  meta_every_n: 1  # 每N帧发送一次元数据
+  
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+  component: "device_a"
+  file_path: "logs/device_a.log"  # 日志文件路径（为空则只输出到控制台）
+  max_file_size: 10485760  # 单个日志文件最大大小（10MB）
+  backup_count: 5  # 日志文件备份数量
+  
+performance:
+  buffer_size: 300  # 滑动窗口大小，用于统计
+  report_interval: 2.0  # 统计报告间隔（秒）
+  no_det_timeout: 10.0  # 无检测结果超时时间（秒）

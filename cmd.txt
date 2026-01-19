@@ -1,0 +1,65 @@
+python apps/device_b_server.py --host 0.0.0.0 --port 8010 --log_level DEBUG
+
+python apps/device_a_sender.py --signaling_url http:127.0.0.1:8000/offer --video /assets/video/video.mp4 --meta_every_n 1 --log_level DEBUG
+
+
+python scripts/model_conversion/convert_yolo_world.py --pt_path assets/models/yolov8s-worldv2.pt --output_dir assets/models --to_onnx --text_prompts "person in pink" "white car" "red bicycle" --input_size 754 1356
+
+
+python - << 'EOF'
+p="/root/webrtc-realtime-infer/apps/device_b_server.py"
+with open(p, "rb") as f:
+    b=f.read()
+print("null_bytes:", b.count(b"\x00"), "size:", len(b))
+EOF
+
+
+python - << 'EOF'
+import os
+root="core"
+bad=[]
+for dp,_,fs in os.walk(root):
+    for fn in fs:
+        if fn.endswith(".py"):
+            p=os.path.join(dp,fn)
+            with open(p,"rb") as f:
+                if b"\x00" in f.read():
+                    bad.append(p)
+print("files_with_null:", len(bad))
+print("\n".join(bad[:50]))
+EOF
+
+
+/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib/libcublasLt.so.12
+
+CUDA_LIB_DIR="/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib/libcublasLt.so.12"
+
+echo "$CUDA_LIB_DIR" | tee /etc/ld.so.conf.d/cuda-extra.conf
+sudo ldconfig
+
+PATH_TO_LIB="/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib/libcublasLt.so.12"
+echo "$PATH_TO_LIB"
+
+export LD_LIBRARY_PATH=/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib/:$LD_LIBRARY_PATH
+
+
+sudo sh -c 'echo "/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib" > /etc/ld.so.conf.d/cuda-12.conf'
+
+/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib
+
+export LD_LIBRARY_PATH="/usr/local/lib/python3.10/dist-packages/nvidia/cublas/lib:$LD_LIBRARY_PATH"
+
+/usr/local/lib/python3.10/dist-packages/nvidia/cudnn/lib/libcudnn.so.9
+
+export LD_LIBRARY_PATH="/usr/local/lib/python3.10/dist-packages/nvidia/cudnn/lib/:$LD_LIBRARY_PATH"
+
+
+export LD_LIBRARY_PATH="$(python - <<'PY'
+import os, site, glob
+dirs=set()
+for r in site.getsitepackages():
+    for d in glob.glob(os.path.join(r, "nvidia", "*", "lib")):
+        dirs.add(d)
+print(":".join(sorted(dirs)))
+PY
+)":${LD_LIBRARY_PATH:-}

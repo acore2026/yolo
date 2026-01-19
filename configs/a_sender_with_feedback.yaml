@@ -1,0 +1,42 @@
+# Device A (Sender) with Video Feedback Configuration
+# 设备A发送端配置（支持视频回传）
+
+device:
+  type: "sender"
+  session_id: ""  # 如果为空，将自动生成
+
+webrtc:
+  signaling_url: "http://localhost:8000/offer"
+  ice_servers: []  # 可以添加STUN/TURN服务器
+
+video:
+  input_path: "assets/videos/video.mp4"
+  output_path: "assets/output/annotated_video.mp4"  # 录制带检测框的输出
+  meta_every_n: 1
+  loop: true  # 循环播放视频
+
+# 新增：接收回传视频配置
+feedback:
+  receive_video: true  # 是否接收回传视频
+  display_video: true  # 是否显示回传视频
+  save_video: true  # 是否保存回传视频
+  video_codec: "vp8"
+
+logging:
+  level: "INFO"
+  component: "device_a_feedback"
+  file_path: "logs/device_a_feedback.log"  # 日志文件路径（为空则只输出到控制台）
+  max_file_size: 10485760  # 单个日志文件最大大小（10MB）
+  backup_count: 5  # 日志文件备份数量
+
+performance:
+  buffer_size: 300
+  report_interval: 2.0
+  no_det_timeout: 10.0
+  
+# 可视化配置（用于显示接收到的检测结果）
+visualization:
+  enabled: true
+  window_name: "Real-time Detection Results"
+  fullscreen: false
+  fps_display: true

@@ -1,0 +1,51 @@
+# Device B (Server) CPU Inference Configuration
+# 设备B服务器端CPU推理配置文件
+
+device:
+  type: "server"
+  
+server:
+  host: "0.0.0.0"
+  port: 8000
+  
+webrtc:
+  max_infer_fps: 60.0  # 提高到25fps，匹配视频帧率
+  burst: 2.0  # 允许短时突发处理
+  
+inference:
+  backend: "pytorch"  # onnx, tensorrt
+  device: "cuda"  # cpu, cuda
+  model_path: "assets/models/yolov8l-worldv2.pt"  # 模型文件路径
+
+  # YOLO-World文本提示配置
+  text_prompts: ["dog"]  # 默认检测目标
+  confidence_threshold: 0.2
+  iou_threshold: 0.45
+
+  # 帧预处理配置（resize是必选的）
+  resize:
+    target_size: [384, 640]  # resize目标尺寸 [width, height]，也是模型输入尺寸 [384, 640], [704, 1248]
+    keep_aspect_ratio: true  # 是否保持宽高比
+
+  batch:
+    enabled: true # 启用batch处理
+    threshold: 3  # 触发batch的待处理帧数
+    max_batch_size: 8  # 最大batch大小
+    min_batch_size: 2  # 最小batch大小
+    single_threshold: 1  # 恢复single模式的阈值
+    batch_timeout_ms: 50  # batch收集超时（毫秒）
+    drop_ratio_threshold: 0.1  # 丢帧率阈值
+    infer_ms_threshold: 200  # 单帧推理时延阈值（毫秒）
+  
+logging:
+  level: "INFO"
+  component: "device_b"
+  file_path: "logs/device_b.log"  # 日志文件路径（为空则只输出到控制台）
+  max_file_size: 10485760  # 单个日志文件最大大小（10MB）
+  backup_count: 5  # 日志文件备份数量
+  
+performance:
+  buffer_size: 300  # 增大缓冲区，减少丢帧
+  report_interval: 2.0  # 性能报告间隔
+  drop_ratio_report: true  # 是否报告丢帧率
+  no_det_timeout: 10.0

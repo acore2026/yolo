@@ -1,0 +1,50 @@
+# Device A (Sender) - Save Annotated Video Configuration
+# 设备A发送端配置 - 保存带检测框的视频
+# 
+# 此模式工作流程：
+# 1. A端发送视频到B端
+# 2. B端推理并返回检测结果（通过DataChannel）
+# 3. A端接收检测结果，在本地视频上绘制检测框
+# 4. A端保存带检测框的视频文件
+
+device:
+  type: "sender"
+  session_id: ""  # 如果为空，将自动生成
+
+webrtc:
+  signaling_url: "http://localhost:8000/offer"
+  ice_servers: []  # 可以添加STUN/TURN服务器
+
+video:
+  input_path: "assets/videos/video.mp4"  # 输入视频路径
+  meta_every_n: 1
+  loop: false  # 不循环，处理完就结束
+
+# 检测结果处理和保存配置
+annotation:
+  save_annotated_video: true  # 是否保存带检测框的视频
+  annotated_output_path: "assets/output/annotated_video.mp4"  # 输出视频路径
+  wait_for_detections: true  # 是否等待检测结果到达后再开始处理
+  wait_timeout: 30.0  # 等待检测结果的超时时间（秒）
+  process_after_complete: false  # 是否在所有检测结果到达后再处理（false=边处理边等待）
+
+logging:
+  level: "INFO"
+  component: "device_a_save_annotated"
+  file_path: "logs/device_a_save_annotated.log"  # 日志文件路径（为空则只输出到控制台）
+  max_file_size: 10485760  # 单个日志文件最大大小（10MB）
+  backup_count: 5  # 日志文件备份数量
+
+performance:
+  buffer_size: 300
+  report_interval: 2.0
+  no_det_timeout: 30.0  # 增加超时时间，因为视频处理可能需要更长时间
+  target_fps: 60.0  # 发送帧率（降低以匹配VP8 CPU编码能力，避免丢帧）
+
+# 可视化配置（用于绘制检测框）
+visualization:
+  enabled: true
+  draw_boxes: true
+  draw_labels: true
+  box_thickness: 2
+  font_scale: 0.6

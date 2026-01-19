@@ -18,6 +18,10 @@ class LatencySnapshot:
     samples: int
     pts_last: Optional[int]
     pts_gap_cnt: int
+    # 新增：推理时延统计（从DetResult中提取）
+    infer_p50: float = 0.0
+    infer_p95: float = 0.0
+    infer_p99: float = 0.0
 
 class E2ELatencyStats:
     """
@@ -32,11 +36,13 @@ class E2ELatencyStats:
         self.e2e_ms = SlidingWindow(maxlen=win_size)
         self.up_infer_ms = SlidingWindow(maxlen=win_size)
         self.down_ms = SlidingWindow(maxlen=win_size)
+        # 新增：推理时延统计
+        self.infer_ms = SlidingWindow(maxlen=win_size)
 
         self.pts_last: Optional[int] = None
         self.pts_gap_cnt = 0
 
-    def on_det_result(self, *, pts: int, ts_sender_ms: int, ts_infer_ms: int, a_now_ms: int) -> None:
+    def on_det_result(self, *, pts: int, ts_sender_ms: int, ts_infer_ms: int, a_now_ms: int, infer_ms: int = 0) -> None:
         self.det_rx += 1
         self.det_rx_rate.tick()
 
@@ -47,6 +53,10 @@ class E2ELatencyStats:
         if ts_infer_ms > 0 and ts_sender_ms > 0:
             self.up_infer_ms.add(ts_infer_ms - ts_sender_ms)
             self.down_ms.add(a_now_ms - ts_infer_ms)
+
+        # 推理时延（从DetResult中获取）
+        if infer_ms > 0:
+            self.infer_ms.add(infer_ms)
 
         # pts gap inference (optional)
         if self.pts_last is not None and pts > self.pts_last + 1:
@@ -65,4 +75,7 @@ class E2ELatencyStats:
             samples=len(self.e2e_ms),
             pts_last=self.pts_last,
             pts_gap_cnt=self.pts_gap_cnt,
+            infer_p50=self.infer_ms.p50() if len(self.infer_ms) > 0 else 0.0,
+            infer_p95=self.infer_ms.p95() if len(self.infer_ms) > 0 else 0.0,
+            infer_p99=self.infer_ms.p99() if len(self.infer_ms) > 0 else 0.0,
         )

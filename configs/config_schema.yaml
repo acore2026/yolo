@@ -1,0 +1,131 @@
+# WebRTC实时推理系统配置模式
+# WebRTC Real-time Inference System Configuration Schema
+
+# 设备类型 (sender/server)
+device:
+  type: "sender"  # sender, server
+  session_id: ""  # 如果为空，将自动生成UUID
+
+# WebRTC配置
+webrtc:
+  signaling_url: "http://localhost:8000/offer"  # 信令服务器地址
+  max_infer_fps: 10.0  # 最大推理帧率
+  burst: 1.0  # 突发处理能力
+  ice_servers: []  # STUN/TURN服务器配置
+  
+# 视频输入配置  
+video:
+  input_path: "assets/video/video.mp4"  # 视频文件路径
+  output_path: ""  # 输出视频路径（用于录制）
+  meta_every_n: 1  # 每N帧发送一次元数据
+  loop: true  # 是否循环播放
+  
+# 推理配置
+inference:
+  backend: "onnx"  # 推理后端: onnx, tensorrt, pytorch, ultralytics
+  device: "cpu"  # 运行设备: cpu, cuda
+  model_path: "assets/models/yolov8s-worldv2.onnx"  # 模型文件路径（.onnx, .trt, 或 .pt）
+  
+  # YOLO-World文本提示配置
+  text_prompts: ["person", "car", "bicycle"]  # 检测目标文本提示
+  confidence_threshold: 0.5  # 置信度阈值
+  iou_threshold: 0.45  # NMS IoU阈值
+  input_size: [640, 640]  # 输入图像尺寸 [width, height]
+  
+  # TensorRT特定配置
+  tensorrt:
+    workspace_size: 1073741824  # 1GB工作空间大小
+    fp16: true  # 是否使用FP16精度
+    int8: false  # 是否使用INT8精度
+    max_batch_size: 1  # 最大批处理大小
+  
+  # 模型预热配置
+  warmup:
+    enabled: true  # 是否启用模型预热
+    iterations: 1  # 预热迭代次数
+  
+  # 预处理配置
+  preprocess:
+    resize:
+      enabled: false  # 是否在接收时resize（加速推理）
+      target_size: [640, 640]  # Resize目标尺寸 [width, height]，为空则使用input_size
+  
+  # 抽帧配置
+  frame_skip:
+    enabled: false  # 是否启用抽帧
+    keyframe_threshold: 0.1  # 关键帧检测阈值（帧间差异MSE，0-1之间）
+    max_propagation: 10  # 最大传播距离（帧数），超过此距离强制推理
+  
+  # 批量推理配置
+  batch:
+    enabled: true  # 是否启用动态批量推理
+    threshold: 3  # 触发batch的待处理帧数
+    max_batch_size: 8  # 最大batch大小
+    min_batch_size: 2  # 最小batch大小
+    single_threshold: 1  # 恢复single模式的阈值
+    batch_timeout_ms: 50  # batch收集超时（毫秒）
+    drop_ratio_threshold: 0.1  # 丢帧率阈值
+    infer_ms_threshold: 200  # 单帧推理时延阈值（毫秒）
+    
+# 可视化配置
+visualization:
+  enabled: true  # 是否启用可视化
+  draw_boxes: true  # 是否绘制检测框
+  draw_labels: true  # 是否绘制标签
+  box_thickness: 2  # 检测框线宽
+  font_scale: 0.6  # 字体大小
+  color_map: {}  # 类别颜色映射
+  
+# 数据回传配置
+feedback:
+  mode: "detection"  # 回传模式: detection(仅检测结果), video(叠加视频), both
+  video_codec: "vp8"  # 视频编码器
+  video_bitrate: 2000000  # 视频比特率 (2Mbps)
+  
+# 日志配置
+logging:
+  level: "INFO"  # 日志级别: DEBUG, INFO, WARNING, ERROR
+  component: "device"  # 组件名称
+  file_path: ""  # 日志文件路径（为空则输出到控制台）
+  max_file_size: 104857600  # 最大日志文件大小 (100MB)
+  backup_count: 5  # 日志文件备份数量
+  
+# 性能监控配置
+performance:
+  buffer_size: 100  # Frame buffer队列大小，用于解耦接收和处理（默认100帧）
+  # 注意：buffer_size应该根据视频帧率和推理速度设置
+  # 建议值：buffer_size >= (video_fps / max_infer_fps) * 2
+  # 例如：30fps视频，10fps推理 -> buffer_size >= 6，建议100-200
+  report_interval: 2.0  # 性能报告间隔（秒）
+  drop_ratio_report: true  # 是否报告丢帧率
+  no_det_timeout: 10.0  # 无检测结果超时时间（秒）
+
+# 调试配置
+debug:
+  enabled: false  # 是否启用调试模式
+  level: "DEBUG"  # 调试日志级别: DEBUG, INFO, WARNING, ERROR
+  log_frequency: 10  # 每N帧记录一次详细日志（0表示每帧都记录）
+  visualize: false  # 是否在视频上绘制调试信息（需要启用视频显示）
+  save_intermediate: false  # 是否保存中间结果（resize前后、关键帧等）
+  save_path: "debug_output"  # 中间结果保存路径
+  stats_interval: 1.0  # 调试统计报告间隔（秒）
+  # 调试功能开关
+  log_frame_receive: true  # 记录帧接收详情
+  log_frame_process: true  # 记录帧处理详情（resize、关键帧检测）
+  log_inference: true  # 记录推理详情
+  log_pts_sync: true  # 记录PTS同步详情
+  log_buffer: true  # 记录Buffer状态
+  log_result_send: true  # 记录结果发送详情
+  
+# 服务器配置（仅device_b使用）
+server:
+  host: "0.0.0.0"  # 服务器监听地址
+  port: 8000  # 服务器监听端口
+  
+# 模型转换配置
+model_conversion:
+  input_format: "pt"  # 输入格式: pt
+  output_formats: ["onnx", "tensorrt"]  # 输出格式
+  opset_version: 11  # ONNX opset版本
+  simplify: true  # 是否简化ONNX模型
+  dynamic_axes: false  # 是否使用动态维度

@@ -1,197 +1,561 @@
 # core/webrtc/peer_a.py
+"""
+PeerA: WebRTC视频发送端
+
+功能：
+1. 读取视频文件，通过WebRTC发送给Server
+2. 缓存发送的帧，用于后续绘制检测结果
+3. 接收Server返回的检测结果
+4. 根据PTS将检测框绘制到对应帧上，输出带注释的视频
+"""
+
 from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Optional
+import os
+import cv2
+import numpy as np
+from typing import Optional, Dict, List, Any
+from collections import OrderedDict
 
 import aiohttp
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
 from aiortc.contrib.media import MediaPlayer
 
-from core.logging.tracing import bind_logger
-from core.metrics.sliding_window import SlidingWindow
 from core.proto.codec import dumps, loads
-from core.proto.messages import DetResult, FrameMeta
-from core.runtime.lifecycle import Lifecycle
-from core.webrtc.tracks import MetaVideoTrack
-from core.metrics.e2e import E2ELatencyStats
-from core.visualization.render import DetCache, DelayRenderer
+
 
 def now_ms() -> int:
+    """获取当前时间戳（毫秒）"""
     return int(time.time() * 1000)
 
+
+class FrameCache:
+    """帧缓存，用于存储发送的帧以便后续绘制检测结果"""
+    
+    def __init__(self, max_size: int = 300):
+        self._cache: OrderedDict[int, np.ndarray] = OrderedDict()
+        self._max_size = max_size
+    
+    def put(self, pts: int, frame_bgr: np.ndarray) -> None:
+        """缓存帧"""
+        if len(self._cache) >= self._max_size:
+            # 移除最旧的帧
+            self._cache.popitem(last=False)
+        self._cache[pts] = frame_bgr
+    
+    def get(self, pts: int) -> Optional[np.ndarray]:
+        """获取帧"""
+        return self._cache.get(pts)
+    
+    def pop(self, pts: int) -> Optional[np.ndarray]:
+        """取出并删除帧"""
+        return self._cache.pop(pts, None)
+    
+    def __len__(self) -> int:
+        return len(self._cache)
+
+
+class SenderVideoTrack(VideoStreamTrack):
+    """自定义视频轨道，用于发送视频帧并缓存"""
+    
+    def __init__(
+        self,
+        source: VideoStreamTrack,
+        frame_cache: FrameCache,
+        logger: logging.Logger,
+        on_frame_sent: callable,
+        on_frame_read: callable,  # 新增：每帧读取回调（用于写入输出视频）
+        target_fps: float = 4.0,  # 目标帧率（默认4fps匹配CPU推理速度）
+    ):
+        super().__init__()
+        self._source = source
+        self._frame_cache = frame_cache
+        self._logger = logger
+        self._on_frame_sent = on_frame_sent
+        self._on_frame_read = on_frame_read
+        self._pts = 0
+        
+        # 帧率控制
+        self._target_fps = target_fps
+        self._frame_interval = 1.0 / target_fps  # 每帧间隔时间
+        self._last_frame_time = 0.0
+    
+    async def recv(self):
+        frame = await self._source.recv()
+        current_pts = self._pts
+        self._pts += 1
+        
+        # 帧率控制：确保不超过目标帧率
+        current_time = time.time()
+        elapsed = current_time - self._last_frame_time
+        if elapsed < self._frame_interval:
+            sleep_time = self._frame_interval - elapsed
+            await asyncio.sleep(sleep_time)
+        self._last_frame_time = time.time()
+        
+        # 转换为BGR格式
+        frame_bgr = frame.to_ndarray(format='bgr24')
+        
+        # 缓存帧（用于后续绘制检测框）
+        self._frame_cache.put(current_pts, frame_bgr.copy())
+        
+        # 每帧都回调写入输出视频（保证时长一致）
+        self._on_frame_read(current_pts, frame_bgr)
+        
+        # 通知发送回调
+        self._on_frame_sent(current_pts, frame.width, frame.height)
+        
+        return frame
+
+
 class PeerA:
+    """WebRTC视频发送端"""
+    
     def __init__(
         self,
         *,
         session_id: str,
         logger: logging.Logger,
-        lifecycle: Lifecycle,
         signaling_url: str,
         video_path: str,
-        meta_every_n: int = 1,
+        output_path: str = "output/annotated.mp4",
+        **kwargs
     ):
         self.session_id = session_id
         self.logger = logger
-        self.lc = lifecycle
         self.signaling_url = signaling_url
         self.video_path = video_path
-        self.meta_every_n = max(1, int(meta_every_n))
-
+        self.output_path = output_path
+        
+        # WebRTC
         self.pc = RTCPeerConnection()
-        self.dc = self.pc.createDataChannel("meta")
-
-        # e2e stats on A
-        # NEW: unified stats for M3
-        self._stats = E2ELatencyStats(win_size=300, rate_window_s=5.0)
-        self._e2e_win = SlidingWindow(maxlen=300)
-        self._det_rx = 0
-
-        self._last_det_ts_s: float = time.time()   # 最近一次收到 det_result 的时间（秒）
-        self._no_det_timeout_s: float = 10.0       # 超时时间（可后续接入 config）
-
-        # For meta send throttling
-        self._meta_counter = 0
-
-        self._wire_events()
-
-        # media
+        self.dc = self.pc.createDataChannel("data")
+        
+        # 帧缓存
+        self._frame_cache = FrameCache(max_size=500)
+        
+        # 检测结果缓存（收到后存入，匹配写入后pop）
+        self._det_cache: Dict[int, List[dict]] = {}
+        
+        # 帧缓存（读取后存入，写入后pop）
+        self._pending_frames: Dict[int, np.ndarray] = {}
+        self._next_write_pts = 0  # 下一个要写入的PTS（保证顺序）
+        self._total_frames = 0
+        
+        # 视频写入器
+        self._video_writer: Optional[cv2.VideoWriter] = None
+        self._video_fps = 24.0
+        self._video_size = (0, 0)
+        
+        # 统计
+        self._frames_sent = 0
+        self._frames_written = 0  # 写入输出视频的帧数
+        self._dets_received = 0
+        self._frames_drawn = 0
+        self._max_pts_sent = -1
+        self._max_pts_received = -1
+        
+        # 状态
+        self._running = True
+        self._send_complete = False
+        self._processing_complete = False
+        self._eos_sent = False
+        self._eos_ack_received = False
+        
+        # 媒体播放器
         self.player = MediaPlayer(video_path)
         if self.player.video is None:
-            raise RuntimeError(f"no video track in file: {video_path}")
-
-        # Wrap track so each outgoing frame emits FrameMeta
-        wrapped = MetaVideoTrack(
-            self.player.video,
-            session_id=session_id,
+            raise RuntimeError(f"无法打开视频文件: {video_path}")
+        
+        # 发送帧率控制（降低发送速度以匹配Server处理能力）
+        self._target_fps = kwargs.get('target_fps', 8.0)  # 默认8fps
+        
+        # 创建发送轨道
+        self._sender_track = SenderVideoTrack(
+            source=self.player.video,
+            frame_cache=self._frame_cache,
             logger=logger,
-            on_frame_meta=self._on_frame_meta,
+            on_frame_sent=self._on_frame_sent,
+            on_frame_read=self._on_frame_read,  # 每帧读取回调
+            target_fps=self._target_fps,
         )
-        self.pc.addTrack(wrapped)
-
-    def _wire_events(self) -> None:
-        @self.pc.on("connectionstatechange")
-        async def on_conn_state():
-            with bind_logger(self.logger, session_id=self.session_id, task="pc.state"):
-                self.logger.info(f"pc connectionState={self.pc.connectionState}")
-            if self.pc.connectionState in ("failed", "closed", "disconnected"):
-                await self.close()
-                await self.lc.shutdown(timeout_s=3.0)
-
-        @self.dc.on("open")
-        def on_open():
-            with bind_logger(self.logger, session_id=self.session_id, task="dc.open"):
-                self.logger.info("datachannel open")
-
-        @self.dc.on("message")
-        def on_message(message):
-            try:
-                if isinstance(message, bytes):
-                    message = message.decode("utf-8", errors="ignore")
-                d = loads(message)
-                if d.get("type") != "det_result":
-                    return
-                det = DetResult.from_dict(d)
-
-                # NEW: update watchdog timestamp (received det_result)
-                self._last_det_ts_s = time.time()
-
-                a_now = now_ms()
-                self._stats.on_det_result(
-                    pts=det.pts,
-                    ts_sender_ms=det.ts_sender_ms,
-                    ts_infer_ms=det.ts_infer_ms,
-                    a_now_ms=a_now,
+        self.pc.addTrack(self._sender_track)
+        
+        self.logger.info(f"[INIT] 目标发送帧率: {self._target_fps} fps")
+        
+        # 设置事件处理
+        self._setup_events()
+        
+        self.logger.info(f"[INIT] PeerA初始化 | session={session_id} | video={video_path}")
+    
+    def _on_frame_read(self, pts: int, frame_bgr: np.ndarray) -> None:
+        """每帧读取回调 - 缓存帧，尝试实时写入"""
+        # 初始化视频写入器
+        if self._video_writer is None:
+            height, width = frame_bgr.shape[:2]
+            self._video_size = (width, height)
+            self._init_video_writer(width, height)
+        
+        # 缓存帧（等待对应的检测结果）
+        self._pending_frames[pts] = frame_bgr.copy()
+        self._total_frames = max(self._total_frames, pts + 1)
+        
+        # 尝试按顺序写入
+        self._try_write_sequential()
+    
+    def _try_write_sequential(self) -> None:
+        """尝试按顺序写入帧（实时写入，写完就pop）"""
+        while True:
+            pts = self._next_write_pts
+            
+            # 检查帧是否已到达
+            if pts not in self._pending_frames:
+                break
+            
+            # 检查检测结果是否已到达（或者发送完成后不等待）
+            has_det = pts in self._det_cache
+            if not has_det and not self._send_complete:
+                # 还在发送中，等待检测结果
+                break
+            
+            # 取出帧和检测结果（pop）
+            frame_bgr = self._pending_frames.pop(pts)
+            dets = self._det_cache.pop(pts, [])
+            
+            # 绘制检测框
+            if dets:
+                frame_bgr = self._draw_dets_on_frame(frame_bgr, dets)
+                self._frames_drawn += 1
+            
+            # 写入视频
+            if self._video_writer is not None:
+                self._video_writer.write(frame_bgr)
+                self._frames_written += 1
+            
+            self._next_write_pts += 1
+            
+            # 日志
+            if self._frames_written % 30 == 0:
+                self.logger.info(
+                    f"[WRITE] 实时写入 {self._frames_written} 帧 | "
+                    f"绘制检测框: {self._frames_drawn} | "
+                    f"待写入: {len(self._pending_frames)}"
                 )
-
-                # low-frequency debug for correlation
-                if self._stats.det_rx % 50 == 0:
-                    with bind_logger(self.logger, session_id=self.session_id, task="det.rx"):
-                        self.logger.debug(f"det_result rx pts={det.pts} note={det.note} ts_infer_ms={det.ts_infer_ms}")
-            except Exception as e:
-                with bind_logger(self.logger, session_id=self.session_id, task="dc.msg.err"):
-                    self.logger.exception("dc message parse failed", exc_info=e)
-
-    def _on_frame_meta(self, pts: int, ts_sender_ms: int) -> None:
-        """
-        Called in outgoing track recv() hot path. Must be non-blocking.
-        """
-        self._meta_counter += 1
-        if (self._meta_counter % self.meta_every_n) != 0:
-            return
-        if self.dc.readyState != "open":
-            return
-
-        fm = FrameMeta(v=1, type="frame_meta", session_id=self.session_id, pts=pts, ts_sender_ms=ts_sender_ms).to_dict()
+    
+    def _flush_remaining_frames(self) -> None:
+        """写入所有剩余帧（关闭时调用）"""
+        # 发送完成后，强制写入所有剩余帧（即使没有检测结果）
+        remaining_pts = sorted(self._pending_frames.keys())
+        
+        for pts in remaining_pts:
+            frame_bgr = self._pending_frames.pop(pts)
+            dets = self._det_cache.pop(pts, [])
+            
+            if dets:
+                frame_bgr = self._draw_dets_on_frame(frame_bgr, dets)
+                self._frames_drawn += 1
+            
+            if self._video_writer is not None:
+                self._video_writer.write(frame_bgr)
+                self._frames_written += 1
+        
+        if remaining_pts:
+            self.logger.info(f"[WRITE] 写入剩余 {len(remaining_pts)} 帧")
+    
+    def _draw_dets_on_frame(self, frame_bgr: np.ndarray, dets: List[dict]) -> np.ndarray:
+        """在帧上绘制检测框"""
+        for det in dets:
+            xyxy = det.get("xyxy", [])
+            if len(xyxy) == 4:
+                x1, y1, x2, y2 = [int(v) for v in xyxy]
+                label = det.get("label", "")
+                score = det.get("score", 0.0)
+                
+                # 绘制边界框
+                cv2.rectangle(frame_bgr, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                
+                # 绘制标签
+                text = f"{label}: {score:.2f}" if label else f"{score:.2f}"
+                cv2.putText(frame_bgr, text, (x1, y1 - 5),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+        return frame_bgr
+    
+    def _on_frame_sent(self, pts: int, width: int, height: int) -> None:
+        """帧发送回调"""
+        self._frames_sent += 1
+        self._max_pts_sent = max(self._max_pts_sent, pts)
+        
+        # 日志
+        if self._frames_sent % 30 == 0:
+            self.logger.info(f"[SEND] 已发送 {self._frames_sent} 帧 | PTS={pts}")
+    
+    def _setup_events(self) -> None:
+        """设置WebRTC事件处理"""
+        
+        @self.pc.on("connectionstatechange")
+        async def on_connection_state():
+            state = self.pc.connectionState
+            self.logger.info(f"[WEBRTC] 连接状态: {state}")
+            
+            if state == "connected":
+                asyncio.create_task(self._monitor_loop())
+            elif state in ("failed", "closed"):
+                self._running = False
+        
+        @self.dc.on("open")
+        def on_dc_open():
+            self.logger.info("[DC] 数据通道已打开")
+        
+        @self.dc.on("message")
+        def on_dc_message(message):
+            asyncio.create_task(self._handle_message(message))
+    
+    async def _handle_message(self, message) -> None:
+        """处理接收到的消息"""
         try:
-            self.dc.send(dumps(fm))
+            if isinstance(message, bytes):
+                message = message.decode("utf-8")
+            
+            data = loads(message)
+            msg_type = data.get("type")
+            
+            if msg_type == "det_result":
+                await self._handle_det_result(data)
+            elif msg_type == "processing_complete":
+                await self._handle_complete(data)
+            elif msg_type == "eos_ack":
+                await self._handle_eos_ack(data)
+            else:
+                self.logger.debug(f"[DC] 未知消息类型: {msg_type}")
+        
         except Exception as e:
-            with bind_logger(self.logger, session_id=self.session_id, task="meta.send.err"):
-                self.logger.exception("meta send failed", exc_info=e)
+            self.logger.exception(f"[DC] 消息处理失败: {e}")
+    
+    async def _handle_det_result(self, data: dict) -> None:
+        """处理检测结果 - 收到后尝试实时写入对应帧"""
+        pts = data.get("pts", -1)
+        dets = data.get("dets", [])
+        
+        self._dets_received += 1
+        self._max_pts_received = max(self._max_pts_received, pts)
+        
+        # 缓存检测结果
+        self._det_cache[pts] = dets  # 即使为空也缓存，表示这个pts已处理
+        
+        # 尝试实时写入（匹配后会pop）
+        self._try_write_sequential()
+        
+        # 日志
+        if self._dets_received % 30 == 0:
+                    self.logger.info(
+                f"[RECV] 已接收 {self._dets_received} 个检测结果 | "
+                f"PTS={pts} | 检测数={self._dets_received} | "
+                f"已写入: {self._frames_written}"
+            )
+    
+    
+    def _init_video_writer(self, width: int, height: int) -> None:
+        """初始化视频写入器"""
+        os.makedirs(os.path.dirname(self.output_path), exist_ok=True)
+        
+        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        self._video_writer = cv2.VideoWriter(
+            self.output_path, fourcc, self._video_fps, (width, height)
+        )
+        self.logger.info(f"[VIDEO] 视频写入器初始化 | {width}x{height} | {self.output_path}")
+    
+    async def _handle_complete(self, data: dict) -> None:
+        """处理完成信号"""
+        self._processing_complete = True
 
+        total_processed = data.get("total_frames_processed", 0)
+        total_received = data.get("total_frames_received", 0)
+
+        self.logger.info(
+            f"[COMPLETE] 收到完成信号 | "
+            f"Server处理: {total_processed} 帧 | "
+            f"Server接收: {total_received} 帧"
+        )
+
+    async def _handle_eos_ack(self, data: dict) -> None:
+        """处理EOS_ACK信号"""
+        self._eos_ack_received = True
+
+        total_processed = data.get("total_frames_processed", 0)
+        total_received = data.get("total_frames_received", 0)
+        max_pts_processed = data.get("max_pts_processed", -1)
+
+        self.logger.info(
+            f"[EOS_ACK] 收到EOS确认 | "
+            f"Server处理: {total_processed} 帧 | "
+            f"Server接收: {total_received} 帧 | "
+            f"最大PTS: {max_pts_processed}"
+        )
+    
+    async def _send_eos(self) -> None:
+        """发送EOS（End-of-Stream）信号"""
+        if self.dc.readyState != "open":
+            self.logger.warning("[EOS] 数据通道未打开，无法发送EOS")
+            return
+
+        eos_msg = {
+            "v": 1,
+            "type": "eos",
+            "session_id": self.session_id,
+            "total_frames": self._frames_sent,
+            "max_pts": self._max_pts_sent,
+            "ts_ms": now_ms(),
+        }
+
+        try:
+            self.dc.send(dumps(eos_msg))
+            self.logger.info(f"[EOS] 发送EOS信号 | 总帧数: {self._frames_sent}")
+        except Exception as e:
+            self.logger.error(f"[EOS] 发送EOS失败: {e}")
+
+    async def _monitor_loop(self) -> None:
+        """监控循环"""
+        self.logger.info("[MONITOR] 监控任务启动")
+
+        last_pts = -1
+        stable_count = 0
+        wait_timeout = 0
+        max_wait = 20  # 最长等待2分钟
+        
+        while self._running:
+            await asyncio.sleep(0.2)
+            
+            # 检测发送完成
+            if self._max_pts_sent == last_pts and self._max_pts_sent >= 0:
+                stable_count += 1
+                if stable_count >= 3 and not self._send_complete:
+                    self._send_complete = True
+                    self.logger.info(
+                        f"[SEND] 发送完成 | 总帧数: {self._frames_sent} | 最大PTS: {self._max_pts_sent}"
+                    )
+                    # 发送完成后，尝试写入剩余帧
+                    self._try_write_sequential()
+            else:
+                stable_count = 0
+                last_pts = self._max_pts_sent
+            
+            # 发送完成后发送心跳保持连接活跃（避免ICE consent超时）
+            if self._send_complete and not self._processing_complete:
+                try:
+                    if self.dc.readyState == "open":
+                        heartbeat = dumps({"type": "heartbeat", "ts": now_ms()})
+                        self.dc.send(heartbeat)
+                except Exception:
+                    pass
+            
+            # 检查是否收到处理完成信号 + EOS_ACK
+            if self._processing_complete and self._eos_ack_received:
+                self.logger.info("[MONITOR] 收到处理完成 + EOS_ACK，准备关闭")
+                await asyncio.sleep(1.0)  # 给最后的消息一些时间
+                break
+
+            # 发送完成后等待检测结果
+            if self._send_complete and not self._eos_sent:
+                # 发送EOS信号，告知总帧数
+                await self._send_eos()
+                self._eos_sent = True
+                self.logger.info(f"[EOS] 已发送EOS信号 | 总帧数: {self._frames_sent} | 最大PTS: {self._max_pts_sent}")
+
+            # 发送完成后等待检测结果（兼容旧的处理完成信号）
+            if self._send_complete:
+                wait_timeout += 1
+
+                # 每10秒报告等待状态
+                if wait_timeout % 10 == 0:
+                    self.logger.info(
+                        f"[WAIT] 等待检测结果 | "
+                        f"已发送: {self._frames_sent} | "
+                        f"已接收: {self._dets_received} | "
+                        f"已写入: {self._frames_written} | "
+                        f"EOS_ACK: {'✓' if self._eos_ack_received else '✗'} | "
+                        f"等待: {wait_timeout}s"
+                    )
+
+                # 检查是否收到EOS_ACK（优先）
+                if self._eos_ack_received:
+                    self.logger.info("[MONITOR] 收到EOS_ACK，确认所有帧已处理")
+                    await asyncio.sleep(0.5)
+                    break
+
+                # 后备：检查是否所有检测结果已接收（兼容性）
+                if self._dets_received >= self._frames_sent:
+                    self.logger.info("[MONITOR] 所有检测结果已接收（后备模式）")
+                    await asyncio.sleep(0.5)
+                    break
+
+                # 超时保护
+                if wait_timeout >= max_wait:
+                    self.logger.warning(f"[TIMEOUT] 等待超时 {max_wait}s，强制关闭")
+                    break
+        
+        await self.close()
+    
     async def connect(self) -> None:
-        """
-        Create offer -> POST /offer -> setRemoteDescription(answer)
-        """
+        """建立WebRTC连接"""
+        self.logger.info(f"[CONNECT] 连接到信令服务器: {self.signaling_url}")
+        
+        # 创建offer
         offer = await self.pc.createOffer()
         await self.pc.setLocalDescription(offer)
-
-        req = {
+        
+        # 发送到信令服务器
+        request_data = {
             "session_id": self.session_id,
             "sdp": self.pc.localDescription.sdp,
             "type": self.pc.localDescription.type,
         }
-
-        with bind_logger(self.logger, session_id=self.session_id, task="signaling"):
-            self.logger.info(f"posting offer to {self.signaling_url}")
-
-        async with aiohttp.ClientSession() as sess:
-            async with sess.post(self.signaling_url, json=req, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                data = await resp.json()
-
-        answer = RTCSessionDescription(sdp=data["sdp"], type=data["type"])
+        
+        async with aiohttp.ClientSession() as session:
+            timeout = aiohttp.ClientTimeout(total=30)
+            async with session.post(self.signaling_url, json=request_data, timeout=timeout) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"信令服务器错误: {resp.status}")
+                
+                response_data = await resp.json()
+        
+        # 设置远程描述
+        answer = RTCSessionDescription(
+            sdp=response_data["sdp"],
+            type=response_data["type"]
+        )
         await self.pc.setRemoteDescription(answer)
-
-        with bind_logger(self.logger, session_id=self.session_id, task="signaling"):
-            self.logger.info("answer setRemoteDescription done")
-
-        # Start reporter loop
-        self.lc.create_task(self._reporter_loop(), name="a.reporter")
-
-    async def _reporter_loop(self) -> None:
-        while True:
-            await asyncio.sleep(2.0)
-
-            # NEW: no-det watchdog
-            if time.time() - self._last_det_ts_s > self._no_det_timeout_s:
-                with bind_logger(self.logger, session_id=self.session_id, task="metrics"):
-                    self.logger.warning(f"no det_result for {self._no_det_timeout_s:.0f}s, auto shutdown")
-                await self.close()
-                # lifecycle on PeerA may be stored as self.lc or self.lifecycle
-                await self.lc.shutdown(timeout_s=3.0)
-                return
-
-            s = self._stats.snapshot()
-            with bind_logger(self.logger, session_id=self.session_id, task="metrics"):
-                # e2e: strong-trust; split: approx
-                self.logger.info(
-                    "m3 "
-                    f"det_rx={s.det_rx} det_rx_fps={s.det_rx_fps:.2f} "
-                    f"e2e_ms(p50/p95/p99)={s.e2e_p50:.1f}/{s.e2e_p95:.1f}/{s.e2e_p99:.1f} "
-                    f"up+infer_ms_p50~={s.up_infer_p50:.1f} down_ms_p50~={s.down_p50:.1f} "
-                    f"samples={s.samples} pts_last={s.pts_last} pts_gap_cnt={s.pts_gap_cnt}"
-                )
-
+        
+        self.logger.info("[CONNECT] WebRTC连接建立成功")
+    
     async def close(self) -> None:
-        with bind_logger(self.logger, session_id=self.session_id, task="close"):
-            self.logger.info("closing peer")
-
+        """关闭连接"""
+        # 防止重复关闭
+        if hasattr(self, '_closed') and self._closed:
+            return
+        self._closed = True
+        self._running = False
+        
+        # 写入所有剩余帧（实时写入可能还有未写完的）
+        self._flush_remaining_frames()
+        
+        # 关闭视频写入器
+        if self._video_writer is not None:
+            self._video_writer.release()
+            self.logger.info(f"[VIDEO] 视频已保存: {self.output_path}")
+        
+        # 输出最终统计
+        self.logger.info(
+            f"[FINAL] 最终统计 | "
+            f"发送: {self._frames_sent} 帧 | "
+            f"写入: {self._frames_written} 帧 | "
+            f"接收检测: {self._dets_received} | "
+            f"绘制检测框: {self._frames_drawn} 帧"
+        )
+        
+        # 关闭WebRTC
         try:
             await self.pc.close()
-        except Exception:
-            pass
-        try:
-            await self.player.stop()
-        except Exception:
-            pass
+        except Exception as e:
+            self.logger.debug(f"WebRTC关闭错误: {e}")

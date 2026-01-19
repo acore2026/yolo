@@ -1,0 +1,30 @@
+# WebRTC Real-time Inference System Requirements
+
+# Core dependencies
+aiortc>=1.6.0
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+pydantic>=2.0.0
+pyyaml>=6.0.0
+
+# Video processing
+av>=10.0.0
+opencv-python>=4.8.0
+numpy>=1.24.0
+
+# Inference backends
+# ONNX Runtime (CPU)
+onnx>=1.20.1
+onnxruntime>=1.16.0
+# ONNX Runtime GPU (optional, install separately if needed)
+onnxruntime-gpu>=1.16.0
+
+# TensorRT (optional, install separately)
+# tensorrt>=8.6.0
+# pycuda>=2022.2.2
+
+# YOLO model conversion
+ultralytics>=8.0.0
+
+# Utilities
+aiohttp>=3.9.0

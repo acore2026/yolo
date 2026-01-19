@@ -32,10 +32,12 @@ class Lifecycle:
                 self.logger.exception(f"task done callback failed: {name}", exc_info=e)
                 return
 
-            if exc is not None:
-                self.logger.exception(f"task crashed: {name}", exc_info=exc)
-            else:
+            if exc is None:
                 self.logger.info(f"task finished: {name}")
+                return
+
+            # Treat cancellation as normal (already handled), others as crash
+            self.logger.exception(f"task crashed: {name}", exc_info=exc)
 
         task.add_done_callback(_done_callback)
         self.logger.debug(f"task created: {name}")

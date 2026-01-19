@@ -4,16 +4,23 @@ from contextlib import contextmanager
 from typing import Optional
 
 def _update_filter_fields(logger: logging.Logger, *, session_id: Optional[str], task: Optional[str]) -> None:
-    for h in logger.handlers:
-        for f in getattr(h, "filters", []):
-            # Our ContextFilter stores ctx with fields session_id/task
-            ctx = getattr(f, "ctx", None)
-            if ctx is None:
-                continue
-            if session_id is not None:
-                ctx.session_id = session_id
-            if task is not None:
-                ctx.task = task
+    # 更新logger上的context（如果存在）
+    if hasattr(logger, '_log_context'):
+        ctx = logger._log_context
+        if session_id is not None:
+            ctx.session_id = session_id
+        if task is not None:
+            ctx.task = task
+    
+    # 也更新filter中的context（向后兼容）
+    for f in logger.filters:
+        ctx = getattr(f, "ctx", None)
+        if ctx is None:
+            continue
+        if session_id is not None:
+            ctx.session_id = session_id
+        if task is not None:
+            ctx.task = task
 
 @contextmanager
 def bind_logger(logger: logging.Logger, *, session_id: Optional[str] = None, task: Optional[str] = None):
