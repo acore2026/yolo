@@ -115,10 +115,13 @@ def create_detector(config, logger):
 @app.post("/offer", response_model=AnswerResponse)
 async def handle_offer(req: OfferRequest):
     """处理WebRTC offer请求"""
+    import time
+    start_time = time.time()
+
     logger = STATE["logger"]
     config = STATE["config"]
     detector = STATE["detector"]
-    
+
     session_id = req.session_id or uuid.uuid4().hex[:8]
     max_queue_size = config.get("performance.buffer_size", 1000)
     
@@ -127,6 +130,7 @@ async def handle_offer(req: OfferRequest):
     enable_batch = batch_config.get("enabled", False)
     max_infer_fps = config.get("webrtc.max_infer_fps", 8.0)
     burst = config.get("webrtc.burst", 1.0)
+    ice_servers = config.get("webrtc.ice_servers", [])
 
     # Resize配置（resize是必选的）
     resize_config = config.get("inference.resize", {})
@@ -153,6 +157,7 @@ async def handle_offer(req: OfferRequest):
         infer_ms_threshold=batch_config.get("infer_ms_threshold", 200),
         resize_target_size=resize_target_size,
         resize_keep_aspect_ratio=resize_keep_aspect_ratio,
+        ice_servers=ice_servers,
     )
     
     # 保存到状态
@@ -160,7 +165,10 @@ async def handle_offer(req: OfferRequest):
     
     # 处理offer并返回answer
     answer = await peer.accept_offer(req.sdp, req.type)
-    
+
+    end_time = time.time()
+    logger.info(f"[SIGNALING] offer处理完成，耗时: {end_time - start_time:.2f}s")
+
     return AnswerResponse(sdp=answer.sdp, type=answer.type)
 
 

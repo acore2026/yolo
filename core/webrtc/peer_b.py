@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCPeerConnection, RTCSessionDescription, RTCConfiguration
 from aiortc.contrib.media import MediaBlackhole
 from aiortc.mediastreams import MediaStreamError
 
@@ -65,6 +65,7 @@ class PeerB:
         resize_keep_aspect_ratio: bool = True,
         **kwargs
     ):
+        ice_servers = kwargs.get("ice_servers")
         self.session_id = session_id
         self.logger = logger
         self.detector = detector
@@ -75,7 +76,7 @@ class PeerB:
         self.resize_keep_aspect_ratio = resize_keep_aspect_ratio
         
         # WebRTC
-        self.pc = RTCPeerConnection()
+        self.pc = RTCPeerConnection(configuration=RTCConfiguration(ice_servers))
         self._datachannel: Optional[Any] = None
         self._sink = MediaBlackhole()
         
