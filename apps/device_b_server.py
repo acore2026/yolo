@@ -90,7 +90,16 @@ def create_detector(config, logger):
                 labels=text_prompts,
             )
             logger.info(f"[DETECTOR] PyTorch检测器创建成功 | model={model_path} | device={device}")
-        
+        elif backend == "tensorrt":
+            from inference.trt.detector import TensorRTDetector
+            detector = TensorRTDetector(
+                engine_path=model_path,
+                input_size=input_size,
+                conf_threshold=conf_threshold,
+                iou_threshold=iou_threshold,
+                text_prompts=text_prompts,
+                labels=text_prompts
+            )
         else:
             logger.warning(f"[DETECTOR] 未知后端: {backend}，推理功能禁用")
             return None
