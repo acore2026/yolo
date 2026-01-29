@@ -198,18 +198,18 @@ class PeerB:
         # 使用现有的_complete方法，但修改消息类型
         await self._send_complete()
 
-    async def _send_complete(self) -> None:
-        def on_track(track):
-            self.logger.info(f"[TRACK] 接收到轨道: {track.kind}")
-            
-            if track.kind == "video":
-                # 启动帧接收任务（只负责接收，不处理）
-                asyncio.create_task(self._receive_frames(track))
-                
-                # 启动帧处理任务（独立的推理任务）
-                self._processing_task = asyncio.create_task(self._process_frames())
-            else:
-                self._sink.addTrack(track)
+    # async def _send_complete(self) -> None:
+    #     def on_track(track):
+    #         self.logger.info(f"[TRACK] 接收到轨道: {track.kind}")
+    #
+    #         if track.kind == "video":
+    #             # 启动帧接收任务（只负责接收，不处理）
+    #             asyncio.create_task(self._receive_frames(track))
+    #
+    #             # 启动帧处理任务（独立的推理任务）
+    #             self._processing_task = asyncio.create_task(self._process_frames())
+    #         else:
+    #             self._sink.addTrack(track)
     
     async def _process_and_push_frame(self, frame: Any, pts: int, ts_recv: int) -> None:
         """
@@ -232,7 +232,7 @@ class PeerB:
         try:
             while self._running:
                 try:
-                    frame = await asyncio.wait_for(track.recv(), timeout=0.15)
+                    frame = await asyncio.wait_for(track.recv(), timeout=1)
                     self._frames_received += 1
 
                     # 创建异步任务处理resize和推送，完全解耦接收循环
@@ -359,7 +359,6 @@ class PeerB:
             "infer_ms": infer_ms,
             "ts_ms": now_ms(),
         }
-        
         try:
             self._datachannel.send(dumps(result))
             self._dets_sent += 1

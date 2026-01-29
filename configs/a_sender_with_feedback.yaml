@@ -6,11 +6,11 @@ device:
   session_id: ""  # 如果为空，将自动生成
 
 webrtc:
-  signaling_url: "http://localhost:8000/offer"
+  signaling_url: "http://141.51.11.163:8000/offer"
   ice_servers: []  # 可以添加STUN/TURN服务器
 
 video:
-  input_path: "assets/videos/video.mp4"
+  input_path: "assets/videos/demo.mp4"
   output_path: "assets/output/annotated_video.mp4"  # 录制带检测框的输出
   meta_every_n: 1
   loop: true  # 循环播放视频

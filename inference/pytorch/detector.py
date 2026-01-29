@@ -7,6 +7,7 @@ Direct inference using .pt model weights
 """
 from __future__ import annotations
 import logging
+import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 import numpy as np
@@ -124,6 +125,15 @@ class PyTorchDetector:
             self.model_core = self.model
         
         logger.info(f"PyTorch detector initialized: device={self.device}, input_size={input_size}")
+
+        self.frame_count = 0  # 用于计数处理的帧数
+        # 用于存储各项平均耗时
+        self.stats = {
+            "preprocess": 0,
+            "inference": 0,
+            "postprocess": 0,
+            "total": 0
+        }
     
     def infer(self, frame: VideoFrame) -> List[Det]:
         """
@@ -137,35 +147,41 @@ class PyTorchDetector:
             检测结果列表
         """
         import torch
-        
+
+        start_time = time.perf_counter()
+
         # 预处理（使用common中的函数）
+        preprocess_start = time.perf_counter()
         original_shape = Shape(width=frame.width, height=frame.height)
         preprocessed, scale, pad = preprocess_frame(
             frame,
             input_size=self.input_size,
             normalize=True,
         )
-        
         # 转换为PyTorch tensor
         # preprocessed shape: (1, 3, H, W) float32 [0, 1]
         # 转换为tensor并移动到设备
         input_tensor = torch.from_numpy(preprocessed).to(self.device)
-        
+        preprocess_time = (time.perf_counter() - preprocess_start) * 1000
+
         # 推理（使用模型的forward方法）
         # 注意：Ultralytics模型的forward返回原始输出，需要后处理
+        inference_start = time.perf_counter()
         with torch.no_grad():
             outputs = self.model_core(input_tensor)
-        
+        inference_time = (time.perf_counter() - inference_start) * 1000
+
         # 将输出转换为numpy数组
+        postprocess_start = time.perf_counter()
         if isinstance(outputs, (list, tuple)):
             # 多输出模型，取第一个
             outputs_np = outputs[0].cpu().numpy()
         else:
             outputs_np = outputs.cpu().numpy()
-        
+
         # 适配器处理（处理YOLO-World等特殊格式）
         outputs_np = self.adapter.process_outputs(outputs_np, original_shape)
-        
+
         # 后处理（使用common中的函数）
         detections = postprocess_detections(
             outputs=outputs_np,
@@ -177,6 +193,29 @@ class PyTorchDetector:
             iou_threshold=self.iou_threshold,
             labels=self.labels,
         )
+        postprocess_time = (time.perf_counter() - postprocess_start) * 1000
+        total_time = (time.perf_counter() - start_time) * 1000
+
+        # 累加统计数据
+        self.frame_count += 1
+        self.stats["preprocess"] += preprocess_time
+        self.stats["inference"] += inference_time
+        self.stats["postprocess"] += postprocess_time
+        self.stats["total"] += total_time
+
+        # 每 50 次打印一次平均报表
+        if self.frame_count % 50 == 0:
+            avg = {k: v / 50 for k, v in self.stats.items()}
+            logger.info(
+                f"\n--- 性能报表 (第 {self.frame_count} 帧) ---\n"
+                f"预处理耗时: {avg['preprocess']:.2f} ms\n"
+                f"纯推理耗时: {avg['inference']:.2f} ms\n"
+                f"后处理耗时: {avg['postprocess']:.2f} ms\n"
+                f"---------------------------\n"
+                f"单帧处理总耗时: {avg['total']:.2f} ms (约 {1000 / avg['total']:.1f} FPS)\n"
+            )
+            # 重置统计
+            self.stats = {k: 0 for k in self.stats}
         
         return detections
     

@@ -20,7 +20,7 @@ def convert_pt_to_onnx(
     pt_path: str,
     onnx_path: str,
     input_size: tuple = (640, 640),
-    opset_version: int = 11,
+    opset_version: int = 12,
     simplify: bool = True,
     text_prompts: list = None,
 ) -> None:
@@ -150,6 +150,7 @@ def convert_onnx_to_tensorrt(
 def main():
     parser = argparse.ArgumentParser(description="Convert YOLOv8s-worldv2.pt to ONNX and TensorRT")
     parser.add_argument("--pt_path", required=True, help="Path to .pt model file")
+    parser.add_argument("--onnx_path", required=True, help="Path to .onnx model file")
     parser.add_argument("--output_dir", default="assets/models", help="Output directory")
     parser.add_argument("--to_onnx", action="store_true", help="Convert to ONNX")
     parser.add_argument("--to_tensorrt", action="store_true", help="Convert to TensorRT")

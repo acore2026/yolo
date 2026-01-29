@@ -12,11 +12,11 @@ device:
   session_id: ""  # 如果为空，将自动生成
 
 webrtc:
-  signaling_url: "http://localhost:8000/offer"
+  signaling_url: "http://141.51.11.163:8000/offer"
   ice_servers: []  # 可以添加STUN/TURN服务器
 
 video:
-  input_path: "assets/videos/video.mp4"  # 输入视频路径
+  input_path: "assets/videos/demo.mp4"  # 输入视频路径
   meta_every_n: 1
   loop: false  # 不循环，处理完就结束
 
@@ -27,6 +27,7 @@ annotation:
   wait_for_detections: true  # 是否等待检测结果到达后再开始处理
   wait_timeout: 30.0  # 等待检测结果的超时时间（秒）
   process_after_complete: false  # 是否在所有检测结果到达后再处理（false=边处理边等待）
+  realtime_display: true         # 是否需要实时显示检测结果
 
 logging:
   level: "INFO"

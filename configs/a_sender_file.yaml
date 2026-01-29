@@ -9,7 +9,7 @@ webrtc:
   signaling_url: "http://localhost:8000/offer"  # B设备信令服务器地址
   
 video:
-  input_path: "assets/videos/video.mp4"  # 视频文件路径
+  input_path: "assets/videos/demo.mp4"  # 视频文件路径
   meta_every_n: 1  # 每N帧发送一次元数据
   
 logging:

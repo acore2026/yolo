@@ -14,14 +14,17 @@ pip install -r requirements.txt
 # 转换为ONNX
 python scripts/model_conversion/convert_yolo_world.py \
     --pt_path assets/models/yolov8s-worldv2.pt \
+    --input_size 1120 832 \
+    --opset_version 12 \
     --to_onnx \
-    --text_prompts "person in black" "white car"
+    --text_prompts "dog"
 
 # 转换为TensorRT（需要GPU）
 python scripts/model_conversion/convert_yolo_world.py \
     --pt_path assets/models/yolov8s-worldv2.pt \
     --to_tensorrt \
-    --text_prompts "person in black" "white car" \
+    --input_size 1120 832 \
+    --text_prompts "dog" \
     --fp16
 ```
 

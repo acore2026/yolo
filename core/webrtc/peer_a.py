@@ -121,6 +121,8 @@ class PeerA:
         signaling_url: str,
         video_path: str,
         output_path: str = "output/annotated.mp4",
+        realtime_display: bool = False,  # 是否需要实时显示
+        display_queue,
         **kwargs
     ):
         self.session_id = session_id
@@ -128,6 +130,11 @@ class PeerA:
         self.signaling_url = signaling_url
         self.video_path = video_path
         self.output_path = output_path
+
+        # 实时显示选项
+        self.realtime_display = realtime_display
+        self.display_queue = display_queue
+        self._running = True
 
         # 从配置读取ICE服务器设置
         ice_servers = kwargs.get('ice_servers', [])
@@ -194,7 +201,7 @@ class PeerA:
         self._setup_events()
         
         self.logger.info(f"[INIT] PeerA初始化 | session={session_id} | video={video_path}")
-    
+
     def _on_frame_read(self, pts: int, frame_bgr: np.ndarray) -> None:
         """每帧读取回调 - 缓存帧，尝试实时写入"""
         # 初始化视频写入器
@@ -211,7 +218,7 @@ class PeerA:
         self._try_write_sequential()
     
     def _try_write_sequential(self) -> None:
-        """尝试按顺序写入帧（实时写入，写完就pop）"""
+        """尝试按顺序写入帧（实时显示/写入，写完就pop）"""
         while True:
             pts = self._next_write_pts
             
@@ -233,6 +240,16 @@ class PeerA:
             if dets:
                 frame_bgr = self._draw_dets_on_frame(frame_bgr, dets)
                 self._frames_drawn += 1
+
+            # 实时显示（如果启用）
+            if self.realtime_display and self.display_queue:
+                render_frame = frame_bgr.copy()
+                try:
+                    if self.display_queue.full():
+                        self.display_queue.get_nowait()
+                    self.display_queue.put_nowait(render_frame)
+                except:
+                    pass
             
             # 写入视频
             if self._video_writer is not None:
@@ -240,6 +257,9 @@ class PeerA:
                 self._frames_written += 1
             
             self._next_write_pts += 1
+
+            if self._send_complete:
+                time.sleep(0.01)
             
             # 日志
             if self._frames_written % 30 == 0:

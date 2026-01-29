@@ -13,9 +13,9 @@ webrtc:
   burst: 2.0  # 允许短时突发处理
   
 inference:
-  backend: "onnx"  # onnx, tensorrt
+  backend: "tensorrt"  # onnx, tensorrt
   device: "cuda"  # cpu, cuda
-  model_path: "assets/models/yolov8l-worldv2-resize.onnx"  # 模型文件路径
+  model_path: "assets/models/yolov8s-worldv2.trt"  # 模型文件路径
 
   # YOLO-World文本提示配置
   text_prompts: ["dog"]  # 默认检测目标
@@ -24,8 +24,8 @@ inference:
 
   # 帧预处理配置（resize是必选的）
   resize:
-    target_size: [384, 640]  # resize目标尺寸 [width, height]，也是模型输入尺寸 [384, 640], [704, 1248]
-    keep_aspect_ratio: true  # 是否保持宽高比
+    target_size: [576, 416]  # resize目标尺寸 [height, width]，也是模型输入尺寸 [384, 640], [704, 1248]
+    keep_aspect_ratio: false  # 是否保持宽高比
 
   batch:
     enabled: true # 启用batch处理

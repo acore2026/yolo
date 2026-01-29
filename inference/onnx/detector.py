@@ -19,7 +19,7 @@ from inference.common.types import Det, Shape
 from inference.common.preprocess import preprocess_frame
 from inference.common.postprocess import postprocess_detections
 from inference.models.adapters import YOLOAdapter
-
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +97,15 @@ class ONNXDetector:
         )
         
         logger.info(f"ONNX detector initialized: device={device}, input_size={input_size}")
+
+        self.frame_count = 0  # 用于计数处理的帧数
+        # 用于存储各项平均耗时
+        self.stats = {
+            "preprocess": 0,
+            "inference": 0,
+            "postprocess": 0,
+            "total": 0
+        }
     
     def infer(self, frame: VideoFrame) -> List[Det]:
         """
@@ -108,7 +117,9 @@ class ONNXDetector:
         Returns:
             检测结果列表
         """
+        start_time = time.perf_counter()
         # 预处理
+        preprocess_start = time.perf_counter()
         original_shape = Shape(width=frame.width, height=frame.height)
         # print(f"input shape: {self.input_size}")
         preprocessed, scale, pad = preprocess_frame(
@@ -116,12 +127,16 @@ class ONNXDetector:
             input_size=self.input_size,
             normalize=True,
         )
+        preprocess_time = (time.perf_counter() - preprocess_start) * 1000
         # print(f"shape after preprocesse: {preprocessed.shape}")
         
         # 推理
+        inference_start = time.perf_counter()
         outputs = self.session.run(None, {self.input_name: preprocessed})
+        inference_time = (time.perf_counter() - inference_start) * 1000
         
         # 适配器处理（处理YOLO-World等特殊格式）
+        postprocess_start = time.perf_counter()
         outputs = self.adapter.process_outputs(outputs, original_shape)
         
         # 后处理
@@ -135,6 +150,30 @@ class ONNXDetector:
             iou_threshold=self.iou_threshold,
             labels=self.labels,
         )
+
+        postprocess_time = (time.perf_counter() - postprocess_start) * 1000
+        total_time = (time.perf_counter() - start_time) * 1000
+
+        # 累加统计数据
+        self.frame_count += 1
+        self.stats["preprocess"] += preprocess_time
+        self.stats["inference"] += inference_time
+        self.stats["postprocess"] += postprocess_time
+        self.stats["total"] += total_time
+
+        # 每 50 次打印一次平均报表
+        if self.frame_count % 50 == 0:
+            avg = {k: v / 50 for k, v in self.stats.items()}
+            logger.info(
+                f"\n--- 性能报表 (第 {self.frame_count} 帧) ---\n"
+                f"预处理耗时: {avg['preprocess']:.2f} ms\n"
+                f"纯推理耗时: {avg['inference']:.2f} ms\n"
+                f"后处理耗时: {avg['postprocess']:.2f} ms\n"
+                f"---------------------------\n"
+                f"单帧处理总耗时: {avg['total']:.2f} ms (约 {1000 / avg['total']:.1f} FPS)\n"
+            )
+            # 重置统计
+            self.stats = {k: 0 for k in self.stats}
         
         return detections
     
@@ -156,7 +195,9 @@ class ONNXDetector:
         original_shapes = []
         scales = []
         pads = []
-        
+
+        print("----------调用infer_batch---------")
+
         for frame in frames:
             original_shape = Shape(width=frame.width, height=frame.height)
             preprocessed, scale, pad = preprocess_frame(
