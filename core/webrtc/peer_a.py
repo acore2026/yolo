@@ -25,6 +25,8 @@ from aiortc.contrib.media import MediaPlayer
 
 from core.proto.codec import dumps, loads
 
+import aioconsole
+
 
 def now_ms() -> int:
     """获取当前时间戳（毫秒）"""
@@ -121,8 +123,9 @@ class PeerA:
         signaling_url: str,
         video_path: str,
         output_path: str = "output/annotated.mp4",
-        realtime_display: bool = False,  # 是否需要实时显示
+        realtime_display: bool,  # 是否需要实时显示
         display_queue,
+        init_prompts: str,
         **kwargs
     ):
         self.session_id = session_id
@@ -201,6 +204,9 @@ class PeerA:
         self._setup_events()
         
         self.logger.info(f"[INIT] PeerA初始化 | session={session_id} | video={video_path}")
+
+        # 客户端传入初始化检测类型
+        self.init_prompts = init_prompts
 
     def _on_frame_read(self, pts: int, frame_bgr: np.ndarray) -> None:
         """每帧读取回调 - 缓存帧，尝试实时写入"""
@@ -333,6 +339,8 @@ class PeerA:
 
             if state == "connected":
                 asyncio.create_task(self._monitor_loop())
+                # 启动终端监听循环！
+                asyncio.create_task(self._terminal_input_loop())
             elif state in ("failed", "closed"):
                 self._running = False
         
@@ -343,6 +351,30 @@ class PeerA:
         @self.dc.on("message")
         def on_dc_message(message):
             asyncio.create_task(self._handle_message(message))
+
+    async def _terminal_input_loop(self):
+        """异步监听终端输入，实现实时交互"""
+        self.logger.info("终端交互已就绪：请输入新的检测类别（如: person, car）并回车")
+
+        while self._running:
+            try:
+                # 非阻塞式获取终端输入
+                user_input = await aioconsole.ainput(">>> [输入新Prompt]: ")
+                new_prompts = user_input.strip()
+
+                if not new_prompts:
+                    continue
+
+                if new_prompts.lower() in ['exit', 'quit']:
+                    self.logger.info("用户请求关闭...")
+                    await self.close()
+                    break
+
+                # 调用你之前的 DataChannel 发送逻辑
+                await self._send_update_text_prompts(new_prompts)
+
+            except Exception as e:
+                self.logger.error(f"终端输入处理失败: {e}")
     
     async def _handle_message(self, message) -> None:
         """处理接收到的消息"""
@@ -381,13 +413,12 @@ class PeerA:
         
         # 日志
         if self._dets_received % 30 == 0:
-                    self.logger.info(
+            self.logger.info(
                 f"[RECV] 已接收 {self._dets_received} 个检测结果 | "
                 f"PTS={pts} | 检测数={len(dets)} | "
                 f"已写入: {self._frames_written}"
             )
-    
-    
+
     def _init_video_writer(self, width: int, height: int) -> None:
         """初始化视频写入器"""
         os.makedirs(os.path.dirname(self.output_path), exist_ok=True)
@@ -446,6 +477,26 @@ class PeerA:
             self.logger.info(f"[EOS] 发送EOS信号 | 总帧数: {self._frames_sent}")
         except Exception as e:
             self.logger.error(f"[EOS] 发送EOS失败: {e}")
+
+    async def _send_update_text_prompts(self, new_prompts: str) -> None:
+        """由外部触发，通过 DataChannel 实时更新服务端参数"""
+        if self.dc.readyState != "open":
+            self.logger.warning("[EOS] 数据通道未打开，无法发送EOS")
+            return
+
+        update_msg = {
+            "type": "update_prompts",  # 与初始化类型区分
+            "prompts": new_prompts,
+            "timestamp": time.time()
+        }
+        print("_send_update_text_prompts")
+
+        try:
+            self.dc.send(dumps(update_msg))
+            print("dc.send(dumps(update_msg))")
+            self.logger.info(f"[UPDATE] 更新检测类别: {new_prompts}")
+        except Exception as e:
+            self.logger.error(f"[UPDATE] 发送UPDATE失败: {e}")
 
     async def _monitor_loop(self) -> None:
         """监控循环"""
@@ -528,7 +579,7 @@ class PeerA:
                     break
         
         await self.close()
-    
+
     async def connect(self) -> None:
         """建立WebRTC连接"""
         self.logger.info(f"[CONNECT] 连接到信令服务器: {self.signaling_url}")
@@ -553,6 +604,7 @@ class PeerA:
         self.logger.info("[HTTP] 准备发送offer到信令服务器")
         request_data = {
             "session_id": self.session_id,
+            "init_prompts": self.init_prompts,
             "sdp": self.pc.localDescription.sdp,
             "type": self.pc.localDescription.type,
         }

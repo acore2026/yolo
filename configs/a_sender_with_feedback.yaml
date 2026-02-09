@@ -11,7 +11,7 @@ webrtc:
 
 video:
   input_path: "assets/videos/demo.mp4"
-  output_path: "assets/output/annotated_video.mp4"  # 录制带检测框的输出
+  output_path: "assets/output/ptl-576.mp4"  # 录制带检测框的输出
   meta_every_n: 1
   loop: true  # 循环播放视频
 

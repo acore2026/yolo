@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import uvicorn
 from fastapi import FastAPI
 from pydantic import BaseModel
+from typing import Optional
 
 from core.config.loader import load_config
 from core.logging.setup import setup_logger, configure_root_logger
@@ -39,6 +40,7 @@ STATE = {
 
 class OfferRequest(BaseModel):
     session_id: str
+    init_prompts: Optional[str] = None
     sdp: str
     type: str
 
@@ -135,6 +137,7 @@ async def handle_offer(req: OfferRequest):
     detector = STATE["detector"]
 
     session_id = req.session_id or uuid.uuid4().hex[:8]
+    init_prompts = req.init_prompts
     max_queue_size = config.get("performance.buffer_size", 1000)
     
     # Batch inference配置
@@ -150,7 +153,12 @@ async def handle_offer(req: OfferRequest):
     resize_keep_aspect_ratio = resize_config.get("keep_aspect_ratio", True)
     
     logger.info(f"[OFFER] 收到连接请求 | session={session_id}")
-    
+    # 初始更新检测类别
+    if init_prompts:
+        logger.info(f"[OFFER] 初始检测类别: {init_prompts}")
+        init_prompts = [p.strip() for p in init_prompts.split(",") if p.strip()]
+        detector.update_text_prompts(init_prompts)
+
     # 创建PeerB
     peer = PeerB(
         session_id=session_id,

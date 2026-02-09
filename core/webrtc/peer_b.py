@@ -119,6 +119,14 @@ class PeerB:
         batch_info = f" | batch={'enabled' if enable_batch else 'disabled'}"
         resize_info = f" | resize={resize_target_size[0]}x{resize_target_size[1]}"
         self.logger.info(f"[INIT] PeerB初始化 | session={session_id} | queue_size={max_queue_size}{batch_info}{resize_info}")
+
+        # 用于存储各项平均耗时
+        self.stats = {
+            "preprocess": 0,
+            "inference": 0,
+            "postprocess": 0,
+            "total": 0
+        }
     
     def _setup_events(self) -> None:
         """设置WebRTC事件处理"""
@@ -155,7 +163,14 @@ class PeerB:
                 self._sink.addTrack(track)
 
     async def _handle_message(self, message) -> None:
-        """处理接收到的消息"""
+        """
+        处理接收到的消息
+        为什么 _handle_message 里的更新能影响 infer:
+        在 Python 中，对象是引用传递的。  STATE["detector"] 在内存中只有一个实例。
+        PeerB 在初始化时执行了 self.detector = detector，实际上是让 self.detector 指向了内存中那个唯一的 detector 实例。
+        更新动作：_handle_message 修改的是那个唯一实例内部的属性（比如 self.model_classes 或 self.embeddings）
+        推理动作：_infer_frame 任务一直在循环运行。在下一轮循环开始，它执行 self.detector.infer(frame) 时，读取的自然就是刚刚被修改过的内部属性。
+        """
         try:
             if isinstance(message, bytes):
                 message = message.decode("utf-8")
@@ -165,6 +180,14 @@ class PeerB:
 
             if msg_type == "eos":
                 await self._handle_eos(data)
+            elif msg_type == "update_prompts":   # 新增：处理动态更新
+                new_prompts = data.get("prompts")
+                if new_prompts and self.detector:
+                    self.logger.info(f"[DC] 收到动态更新指令: {new_prompts}")
+                    # 实时更新全局/实例 detector 的参数
+                    # YOLO-World 会在这里重新提取文本特征向量
+                    new_prompts = [p.strip() for p in new_prompts.split(",") if p.strip()]
+                    self.detector.update_text_prompts(new_prompts)
             else:
                 self.logger.debug(f"[DC] 未知消息类型: {msg_type}")
 
@@ -284,15 +307,21 @@ class PeerB:
         """推理函数（LatestFrameRunner调用）"""
         pts = packet.pts
         frame = packet.frame
+
+        # 记录TTFT第一阶段：webrtc连接完成到收到第一帧的时间
+        if pts == 0:
+            ttft1 = time.time() - self._start_time
+            self.logger.info(f"[PROC] webrtc连接完成（TTFT-1) | : {ttft1:.2f}s")
         
         detections = []
-        infer_ms = 0
+        timers = {}    # 记录从detector获取的耗时信息，包括具体的前处理、推理、后处理耗时，以及上述过程总耗时
+        infer_ms = 0   # 记录单次detector推理总耗时（毫秒）= timers中的总耗时（理论上）
         ts_infer = now_ms()
         
         if self.detector is not None:
             try:
                 start_time = now_ms()
-                detections = self.detector.infer(frame)
+                detections, timers = self.detector.infer(frame)
                 infer_ms = now_ms() - start_time
                 
             except Exception as e:
@@ -307,9 +336,16 @@ class PeerB:
                 "xyxy": [float(v) for v in det.xyxy],
                 "label": det.label,
             })
+
+        # 累加统计数据
+        self.stats["preprocess"] += timers["preprocess"]
+        self.stats["inference"] += timers["inference"]
+        self.stats["postprocess"] += timers["postprocess"]
+        self.stats["total"] += timers["total"]
         
         # 发送检测结果（异步发送，不阻塞推理）
-        asyncio.create_task(self._send_det_result(pts, dets_data, infer_ms))
+        ttft1 = ttft1 if pts == 0 else None  # 非第一帧传None
+        asyncio.create_task(self._send_det_result(pts, dets_data, infer_ms, ttft1))
         
         # 注意：不在这里统计_frames_processed，因为LatestFrameRunner会统一统计
         # 包括batch模式下的所有处理帧数
@@ -341,15 +377,18 @@ class PeerB:
             # 发送完成信号
             await self._send_complete()
     
-    async def _send_det_result(self, pts: int, dets: list, infer_ms: int) -> None:
+    async def _send_det_result(self, pts: int, dets: list, infer_ms: int, ttft1: float) -> None:
         """发送检测结果"""
         if self._datachannel is None or self._datachannel.readyState != "open":
             return
-        
+
+        # 记录TTFT第二阶段：收到第一帧到第一帧处理完成的时间
         if pts == 0:
             ttft = time.time() - self._start_time
-            self.logger.info(f"[PROC] 第1帧处理完成 | : {ttft:.2f}s")
-        
+            ttft2 = ttft - ttft1
+            self.logger.info(f"[PROC] 第1帧处理完成（TTFT-2） | : {ttft2:.2f}s")
+            self.logger.info(f"[PROC] 第1帧处理完成（TTFT） | : {ttft:.2f}s")
+
         result = {
             "v": 1,
             "type": "det_result",
@@ -451,6 +490,16 @@ class PeerB:
                 f"丢弃: {total_dropped} | "
                 f"耗时: {processing_time_s:.2f}s | "
                 f"FPS: {fps:.2f}{batch_mode_str}"
+            )
+
+            # 计算前处理、推理、后处理各阶段平均耗时
+            avg = {k: v / total_frames_received for k, v in self.stats.items()}
+            self.logger.info(
+                f"[{complete_msg['type'].upper()}] 性能报表 | "
+                f"平均单帧预处理耗时: {avg['preprocess']:.2f} ms | "
+                f"平均单帧纯推理耗时: {avg['inference']:.2f} ms | "
+                f"平均单帧后处理耗时: {avg['postprocess']:.2f} ms | "
+                f"平均单帧处理总耗时: {avg['total']:.2f} ms (约 {1000 / avg['total']:.1f} FPS)"
             )
         except Exception as e:
             self.logger.error(f"[SEND] 发送完成信号失败: {e}")

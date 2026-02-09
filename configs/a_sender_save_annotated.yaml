@@ -12,25 +12,26 @@ device:
   session_id: ""  # 如果为空，将自动生成
 
 webrtc:
-  signaling_url: "http://141.51.11.163:8000/offer"
+  signaling_url: "http://141.51.11.163:8082/offer"
   ice_servers: []  # 可以添加STUN/TURN服务器
 
 video:
   input_path: "assets/videos/demo.mp4"  # 输入视频路径
   meta_every_n: 1
   loop: false  # 不循环，处理完就结束
+  init_prompts: "person,dog"  # 检测类别
 
 # 检测结果处理和保存配置
 annotation:
   save_annotated_video: true  # 是否保存带检测框的视频
-  annotated_output_path: "assets/output/annotated_video.mp4"  # 输出视频路径
+  annotated_output_path: "assets/output/pts-test.mp4"  # 输出视频路径
   wait_for_detections: true  # 是否等待检测结果到达后再开始处理
   wait_timeout: 30.0  # 等待检测结果的超时时间（秒）
   process_after_complete: false  # 是否在所有检测结果到达后再处理（false=边处理边等待）
   realtime_display: true         # 是否需要实时显示检测结果
 
 logging:
-  level: "INFO"
+  level: "WARNING"
   component: "device_a_save_annotated"
   file_path: "logs/device_a_save_annotated.log"  # 日志文件路径（为空则只输出到控制台）
   max_file_size: 10485760  # 单个日志文件最大大小（10MB）
@@ -40,7 +41,7 @@ performance:
   buffer_size: 300
   report_interval: 2.0
   no_det_timeout: 30.0  # 增加超时时间，因为视频处理可能需要更长时间
-  target_fps: 60.0  # 发送帧率（降低以匹配VP8 CPU编码能力，避免丢帧）
+  target_fps: 40.0  # 发送帧率（降低以匹配VP8 CPU编码能力，避免丢帧）
 
 # 可视化配置（用于绘制检测框）
 visualization:

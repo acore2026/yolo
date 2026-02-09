@@ -28,7 +28,7 @@ inference:
     keep_aspect_ratio: false  # 是否保持宽高比
 
   batch:
-    enabled: true # 启用batch处理
+    enabled: false # 启用batch处理
     threshold: 3  # 触发batch的待处理帧数
     max_batch_size: 8  # 最大batch大小
     min_batch_size: 2  # 最小batch大小

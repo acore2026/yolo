@@ -97,17 +97,8 @@ class ONNXDetector:
         )
         
         logger.info(f"ONNX detector initialized: device={device}, input_size={input_size}")
-
-        self.frame_count = 0  # 用于计数处理的帧数
-        # 用于存储各项平均耗时
-        self.stats = {
-            "preprocess": 0,
-            "inference": 0,
-            "postprocess": 0,
-            "total": 0
-        }
     
-    def infer(self, frame: VideoFrame) -> List[Det]:
+    def infer(self, frame: VideoFrame) -> Tuple[List[Det], dict]:
         """
         对单帧进行推理
         
@@ -154,28 +145,14 @@ class ONNXDetector:
         postprocess_time = (time.perf_counter() - postprocess_start) * 1000
         total_time = (time.perf_counter() - start_time) * 1000
 
-        # 累加统计数据
-        self.frame_count += 1
-        self.stats["preprocess"] += preprocess_time
-        self.stats["inference"] += inference_time
-        self.stats["postprocess"] += postprocess_time
-        self.stats["total"] += total_time
+        latency = {
+            "preprocess": preprocess_time,
+            "inference": inference_time,
+            "postprocess": postprocess_time,
+            "total": total_time
+        }
 
-        # 每 50 次打印一次平均报表
-        if self.frame_count % 50 == 0:
-            avg = {k: v / 50 for k, v in self.stats.items()}
-            logger.info(
-                f"\n--- 性能报表 (第 {self.frame_count} 帧) ---\n"
-                f"预处理耗时: {avg['preprocess']:.2f} ms\n"
-                f"纯推理耗时: {avg['inference']:.2f} ms\n"
-                f"后处理耗时: {avg['postprocess']:.2f} ms\n"
-                f"---------------------------\n"
-                f"单帧处理总耗时: {avg['total']:.2f} ms (约 {1000 / avg['total']:.1f} FPS)\n"
-            )
-            # 重置统计
-            self.stats = {k: 0 for k in self.stats}
-        
-        return detections
+        return detections, latency
     
     def infer_batch(self, frames: List[VideoFrame]) -> List[List[Det]]:
         """

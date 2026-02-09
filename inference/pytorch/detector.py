@@ -24,6 +24,7 @@ from inference.common.types import Det, Shape
 from inference.common.preprocess import preprocess_frame
 from inference.common.postprocess import postprocess_detections
 from inference.models.adapters import YOLOAdapter
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ class PyTorchDetector:
         self.iou_threshold = iou_threshold
         self.text_prompts = text_prompts or []
         self.labels = labels or []
+        self._lock = threading.Lock()  # 初始化一个互斥锁
         
         # 确定设备
         if device == "cuda":
@@ -125,17 +127,51 @@ class PyTorchDetector:
             self.model_core = self.model
         
         logger.info(f"PyTorch detector initialized: device={self.device}, input_size={input_size}")
-
-        self.frame_count = 0  # 用于计数处理的帧数
-        # 用于存储各项平均耗时
-        self.stats = {
-            "preprocess": 0,
-            "inference": 0,
-            "postprocess": 0,
-            "total": 0
-        }
     
-    def infer(self, frame: VideoFrame) -> List[Det]:
+    def update_text_prompts(self, new_prompts: List[str]):
+        """
+        动态更新文本提示
+
+        Args：
+            new_prompts: 新的文本提示列表
+        """
+        if new_prompts is None or not isinstance(new_prompts, list):
+            raise ValueError("Text prompts must be a non-empty list")
+
+        with self._lock:
+            logger.info(f"--- 正在动态切换检测类别为: {new_prompts} ---")
+            self.text_prompts = new_prompts
+
+            # 更新适配器
+            self.adapter = YOLOAdapter(
+                model_type="yolo_world" if self.is_yolo_world else "yolov8",
+                text_prompts=self.text_prompts,
+            )
+            logger.info(f"更新适配器为新的检测类别：{self.text_prompts}")
+
+            # 如果是YOLO-world模型，需要更新模型内部状态
+            if self.is_yolo_world:
+                self._update_yolo_world_model(new_prompts)
+            logger.info(f"--- 检测类别切换完成，下一帧生效 ---")
+
+    def _update_yolo_world_model(self, new_prompts: List[str]):
+        """
+        内部方法：更新YOLO-World模型的内部状态
+
+        Args:
+            new_prompts: 新的文本提示列表
+        """
+        try:
+            if hasattr(self.model, 'set_classes'):
+                self.model.set_classes(new_prompts)
+                logger.info(f"YOLO-World 模型内部提示词更新为: {new_prompts}")
+            else:
+                logger.warning("Model does not support set_classes, text prompts may not work")
+        except Exception as e:
+            logger.error(f"更新 YOLO-World 模型提示词失败: {e}")
+            raise
+
+    def infer(self, frame: VideoFrame) -> Tuple[List[Det], dict]:
         """
         对单帧进行推理
         使用common中的预处理和后处理函数，与ONNX/TensorRT后端保持一致
@@ -148,76 +184,63 @@ class PyTorchDetector:
         """
         import torch
 
-        start_time = time.perf_counter()
+        with self._lock:
+            start_time = time.perf_counter()
 
-        # 预处理（使用common中的函数）
-        preprocess_start = time.perf_counter()
-        original_shape = Shape(width=frame.width, height=frame.height)
-        preprocessed, scale, pad = preprocess_frame(
-            frame,
-            input_size=self.input_size,
-            normalize=True,
-        )
-        # 转换为PyTorch tensor
-        # preprocessed shape: (1, 3, H, W) float32 [0, 1]
-        # 转换为tensor并移动到设备
-        input_tensor = torch.from_numpy(preprocessed).to(self.device)
-        preprocess_time = (time.perf_counter() - preprocess_start) * 1000
-
-        # 推理（使用模型的forward方法）
-        # 注意：Ultralytics模型的forward返回原始输出，需要后处理
-        inference_start = time.perf_counter()
-        with torch.no_grad():
-            outputs = self.model_core(input_tensor)
-        inference_time = (time.perf_counter() - inference_start) * 1000
-
-        # 将输出转换为numpy数组
-        postprocess_start = time.perf_counter()
-        if isinstance(outputs, (list, tuple)):
-            # 多输出模型，取第一个
-            outputs_np = outputs[0].cpu().numpy()
-        else:
-            outputs_np = outputs.cpu().numpy()
-
-        # 适配器处理（处理YOLO-World等特殊格式）
-        outputs_np = self.adapter.process_outputs(outputs_np, original_shape)
-
-        # 后处理（使用common中的函数）
-        detections = postprocess_detections(
-            outputs=outputs_np,
-            original_shape=original_shape,
-            input_shape=self.input_size,
-            scale=scale,
-            pad=pad,
-            conf_threshold=self.conf_threshold,
-            iou_threshold=self.iou_threshold,
-            labels=self.labels,
-        )
-        postprocess_time = (time.perf_counter() - postprocess_start) * 1000
-        total_time = (time.perf_counter() - start_time) * 1000
-
-        # 累加统计数据
-        self.frame_count += 1
-        self.stats["preprocess"] += preprocess_time
-        self.stats["inference"] += inference_time
-        self.stats["postprocess"] += postprocess_time
-        self.stats["total"] += total_time
-
-        # 每 50 次打印一次平均报表
-        if self.frame_count % 50 == 0:
-            avg = {k: v / 50 for k, v in self.stats.items()}
-            logger.info(
-                f"\n--- 性能报表 (第 {self.frame_count} 帧) ---\n"
-                f"预处理耗时: {avg['preprocess']:.2f} ms\n"
-                f"纯推理耗时: {avg['inference']:.2f} ms\n"
-                f"后处理耗时: {avg['postprocess']:.2f} ms\n"
-                f"---------------------------\n"
-                f"单帧处理总耗时: {avg['total']:.2f} ms (约 {1000 / avg['total']:.1f} FPS)\n"
+            # 预处理（使用common中的函数）
+            preprocess_start = time.perf_counter()
+            original_shape = Shape(width=frame.width, height=frame.height)
+            preprocessed, scale, pad = preprocess_frame(
+                frame,
+                input_size=self.input_size,
+                normalize=True,
             )
-            # 重置统计
-            self.stats = {k: 0 for k in self.stats}
-        
-        return detections
+            # 转换为PyTorch tensor
+            # preprocessed shape: (1, 3, H, W) float32 [0, 1]
+            # 转换为tensor并移动到设备
+            input_tensor = torch.from_numpy(preprocessed).to(self.device)
+            preprocess_time = (time.perf_counter() - preprocess_start) * 1000
+
+            # 推理（使用模型的forward方法）
+            # 注意：Ultralytics模型的forward返回原始输出，需要后处理
+            inference_start = time.perf_counter()
+            with torch.no_grad():
+                outputs = self.model_core(input_tensor)
+            inference_time = (time.perf_counter() - inference_start) * 1000
+
+            # 将输出转换为numpy数组
+            postprocess_start = time.perf_counter()
+            if isinstance(outputs, (list, tuple)):
+                # 多输出模型，取第一个
+                outputs_np = outputs[0].cpu().numpy()
+            else:
+                outputs_np = outputs.cpu().numpy()
+
+            # 适配器处理（处理YOLO-World等特殊格式）
+            outputs_np = self.adapter.process_outputs(outputs_np, original_shape)
+
+            # 后处理（使用common中的函数）
+            detections = postprocess_detections(
+                outputs=outputs_np,
+                original_shape=original_shape,
+                input_shape=self.input_size,
+                scale=scale,
+                pad=pad,
+                conf_threshold=self.conf_threshold,
+                iou_threshold=self.iou_threshold,
+                labels=self.text_prompts,
+            )
+            postprocess_time = (time.perf_counter() - postprocess_start) * 1000
+            total_time = (time.perf_counter() - start_time) * 1000
+
+            latency = {
+                "preprocess": preprocess_time,
+                "inference": inference_time,
+                "postprocess": postprocess_time,
+                "total": total_time
+            }
+
+            return detections, latency
     
     def infer_batch(self, frames: List[VideoFrame]) -> List[List[Det]]:
         """
@@ -288,7 +311,7 @@ class PyTorchDetector:
                 pad=pad,
                 conf_threshold=self.conf_threshold,
                 iou_threshold=self.iou_threshold,
-                labels=self.labels,
+                labels=self.text_prompts,
             )
             batch_results.append(detections)
         

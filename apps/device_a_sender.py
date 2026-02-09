@@ -66,6 +66,7 @@ def main():
     log_level = config.get("logging.level", "INFO")
     log_file_path = config.get("logging.file_path", "")
     realtime_display = config.get("annotation.realtime_display", "false")
+    init_prompts = config.get("video.init_prompts", "")
 
     # 发送帧率控制（降低以避免VP8 CPU编码丢帧）
     target_fps = config.get("performance.target_fps", config.get("video.target_fps", 4.0))
@@ -88,6 +89,7 @@ def main():
     logger.info(f"[START] 发送端启动 | session={session_id}")
     logger.info(f"  信令服务器: {signaling_url}")
     logger.info(f"  输入视频: {video_path}")
+    logger.info(f"  初始化检测类别: {init_prompts}")
     logger.info(f"  输出视频: {output_path}")
     logger.info(f"  实时显示: {realtime_display}")
     logger.info(f"  目标帧率: {target_fps} fps")
@@ -110,6 +112,7 @@ def main():
             logger=logger,
             signaling_url=signaling_url,
             video_path=video_path,
+            init_prompts=init_prompts,
             output_path=output_path,
             target_fps=target_fps,
             ice_servers=ice_servers,
