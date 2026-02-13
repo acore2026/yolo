@@ -1,0 +1,48 @@
+# Device B (Server) CPU Inference Configuration
+# 设备B服务器端CPU推理配置文件
+
+device:
+  type: "server"
+
+server:
+  host: "0.0.0.0"
+  port: 8000
+
+webrtc:
+  max_infer_fps: 60.0 # 提高到25fps，匹配视频帧率
+  burst: 2.0 # 允许短时突发处理
+
+inference:
+  backend: "tensorrt" # onnx, tensorrt
+  device: "cuda" # cpu, cuda
+  model_path: "assets/models/yolov8l-worldv2.trt" # 模型文件路径
+
+  # YOLO-World文本提示配置
+  text_prompts: ["dog"] # 默认检测目标
+  confidence_threshold: 0.2
+  iou_threshold: 0.45
+
+  # 帧预处理配置（resize是必选的）
+  resize:
+    target_size: [704, 1248] # resize目标尺寸 [width, height]，也是模型输入尺寸 [384, 640], [704, 1248]
+    keep_aspect_ratio: false # 是否保持宽高比
+
+  # TensorRT特定配置
+  tensorrt:
+    workspace_size: 1073741824 # 1GB工作空间大小
+    fp16: true # 是否使用FP16精度
+    int8: false # 是否使用INT8精度
+    max_batch_size: 1 # 最大批处理大小
+
+logging:
+  level: "INFO"
+  component: "device_b"
+  file_path: "logs/device_b.log" # 日志文件路径（为空则只输出到控制台）
+  max_file_size: 10485760 # 单个日志文件最大大小（10MB）
+  backup_count: 5 # 日志文件备份数量
+
+performance:
+  buffer_size: 300 # 增大缓冲区，减少丢帧
+  report_interval: 2.0 # 性能报告间隔
+  drop_ratio_report: true # 是否报告丢帧率
+  no_det_timeout: 10.0
