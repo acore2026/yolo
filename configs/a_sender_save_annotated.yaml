@@ -19,7 +19,7 @@ video:
   input_path: "assets/videos/demo.mp4"  # 输入视频路径
   meta_every_n: 1
   loop: false  # 不循环，处理完就结束
-  init_prompts: "person,dog"  # 检测类别
+  init_prompts: "person"  # 检测类别
 
 # 检测结果处理和保存配置
 annotation:
